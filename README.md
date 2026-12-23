@@ -73,13 +73,16 @@ Planned maintenance (PM) renews a machine like a repair, but it is scheduled. Te
 no repair is waiting, and the machine stops while it is maintained. Three strategies, 30 paired
 replications, criticality dispatching ([`scripts/maintenance_study.py`](scripts/maintenance_study.py)):
 
-| Strategy | Output (lots) | Total cost (TRY) | Failures |
+Total cost = downtime + technician labour + repair parts + PM parts + sensor operating cost (monthly, sensor capex
+excluded: it is the investment analysed below).
+
+| Strategy | Output (lots) | Total cost (TRY/month) | Failures |
 |---|---:|---:|---:|
-| Reactive (repair after failure) | 3,797 | 8.40 M | 443 |
-| Preventive, every 0.8 × MTBF of operation (best interval) | 3,896 (**+2.6%**) | 6.89 M (**−17.9%**) | 255 |
-| Preventive, every 0.3 × MTBF (too often) | 3,747 (−1.3%) | 9.59 M (**+14.2%**) | 92 |
-| Predictive, sensor error ±20% of life | 4,038 (**+6.4%**) | 4.75 M (**−43.5%**) | 49 |
-| Predictive, perfect sensor (upper bound) | 4,129 (+8.7%) | 3.34 M (−60.2%) | 1 |
+| Reactive (repair after failure) | 3,797 | 12.82 M | 443 |
+| Preventive, every 0.9 × MTBF of operation (best interval) | 3,895 (**+2.6%**) | 11.30 M (**−11.8%**) | 285 |
+| Preventive, every 0.3 × MTBF (too often) | 3,747 (−1.3%) | 16.92 M (**+31.9%**) | 92 |
+| Predictive, sensor error ±20% of life | 4,031 (**+6.2%**) | 8.39 M (**−34.6%**) | 104 |
+| Predictive, perfect sensor (upper bound) | 4,129 (+8.7%) | 6.07 M (−52.7%) | 1 |
 
 ![Maintenance strategy](docs/img/maintenance.png)
 
@@ -89,12 +92,47 @@ What the study shows:
 - **Sensor quality has a measurable value.** Output and cost degrade smoothly as the remaining-life
   estimate gets noisier; even a ±40% sensor still beats the best fixed interval.
 - **Prioritization and prediction are substitutes.** The criticality rule adds +50 lots under reactive
-  maintenance, +12 under preventive, and nothing measurable under predictive (+0.5, CI includes 0),
+  maintenance, +6 under the best preventive interval and +2 under predictive (both CIs include 0),
   because there are too few failures left to compete for technicians.
 - **The key assumption is that a planned stop is shorter than a repair** (here 40% of the repair time;
-  parts and plan are ready). With PM at 70% of the repair time, the fixed interval loses to reactive
-  (8.67 M vs 8.40 M) while predictive still wins (7.03 M). At 100% both lose. The dashboard lets you
-  change this assumption.
+  parts and plan are ready). With PM at 70% of the repair time, a fixed interval (0.8 × MTBF) costs more
+  than reactive (13.02 M vs 12.82 M) while predictive still wins (10.50 M); at 100% predictive is only
+  marginally cheaper (12.37 M). The dashboard lets you change this assumption.
+
+### Sensor investment: when does it pay back, and where do the sensors go first?
+
+Sensors are compared with the **best sensor-free alternative** (preventive at its best interval), not with
+reactive maintenance: otherwise the sensor would take credit for savings a maintenance calendar already gives.
+Every run stores each cost item separately, so the dashboard re-prices results instantly without re-simulating.
+
+Default prices: **USD 1,000 per machine** (about two wireless vibration sensors, gateway share, installation),
+**USD 25 per machine per month** (subscription, software, connectivity), 1 USD = 51 TRY, PM parts = 50% of a
+repair's parts. Station repair-parts costs are engineering estimates in [`configs/textile.yaml`](configs/textile.yaml).
+
+- **Whole line (26 machines, ±20% sensor):** 1.33 M TRY investment, 2.91 M TRY net saving per month,
+  **payback ≈ 2 weeks**, 33.6 M TRY net in the first year.
+- **Payback is short because downtime is expensive** in this scenario. The heatmap shows where it stops
+  being obvious: a USD 20,000-per-machine system with a ±40% sensor needs **2.3 years**.
+- **Rank by payback, not by output.** Dyeing comes first (expensive downtime and parts, 3 days payback);
+  the blowroom bottleneck is second but brings by far the most output (+84 lots from a single sensor).
+  Ring spinning comes last: six machines whose parallel twins already absorb a failure.
+- **Diminishing returns:** the first two stations deliver 36% of the whole-line saving for 12% of the capex.
+  The marginal payback of each added station rises from 3 days to 1.5 months.
+
+![Sensor investment](docs/img/investment.png)
+
+Sources for the default prices (December 2026; all adjustable in the dashboard):
+[Amazon Monitron pricing](https://aws.amazon.com/monitron/pricing/) (5-sensor pack USD 575, service USD 50/sensor/year),
+[Automation World on Monitron](https://automationworld.com/factory/plant-maintenance/article/22670884/amazon-enters-the-predictive-maintenance-space),
+[Phase IV industrial wireless vibration sensor](https://www.phaseivengr.com/?p=6757) (USD 579),
+[Advantech WISE-2410 at RS](https://uk.rs-online.com/web/p/vibration-sensors/0657054),
+[Tractian on sensor cost components](https://tractian.com/en/blog/condition-monitoring-sensor-cost),
+[ifm on multi-sensor setups](https://www.ifm.com/us/en/us/predictive-maintenance/differentiation) (~USD 3,000 per machine).
+The widely quoted "a failure costs 3–5× a planned job" has no traceable primary source
+([ReliaMag](https://reliamag.com/topics/guides/reactive-maintenance-cost-multiplier/index.md)), so the PM-parts share is a
+stated estimate (50%) rather than a borrowed ratio. [NIST AMS 100-34](https://nvlpubs.nist.gov/nistpubs/ams/NIST.AMS.100-34.pdf)
+reports 52.7% less unplanned downtime in plants leaning on predictive/preventive maintenance, which is the same direction
+and order of magnitude as the simulation.
 
 ### How it works
 
@@ -155,7 +193,7 @@ stations:
 ### Project structure
 
 ```
-src/factorysim/   simulation engine (config, model, policies, KPIs, experiments, calibration)
+src/factorysim/   simulation engine (config, model, policies, KPIs, experiments, calibration, economics)
 notebooks/        calibration analysis (renders on GitHub)
 app/              Streamlit dashboard and Plotly charts
 configs/          factory scenarios (YAML)
@@ -170,7 +208,8 @@ tests/            pytest suite
 - [ ] MTBF levels, repair times and costs are still engineering estimates; a plant's own logs would
       replace them through the same notebook.
 - [x] Preventive (time-based) and predictive (sensor-based) maintenance, with interval and sensor-quality sweeps.
-- [ ] Planned-maintenance parts cost and sensor investment cost are not modelled yet.
+- [x] Repair and PM parts cost, sensor capex and opex; payback, price × quality sensitivity, station ranking.
+- [ ] One-off project costs (integration, training, data platform) and the sensor's learning period are not modelled.
 - [ ] No travel time or skill differences between technicians.
 - [ ] Second scenario (e.g. automotive assembly) to show the engine is sector-agnostic.
 
@@ -229,22 +268,53 @@ geliyor: 100 makine, 4 bileşen, bir yıllık arıza ve değişim kaydı.
 Planlı bakım makineyi tamir gibi yeniler, ama planlıdır. Teknisyenler planlı bakıma yalnızca bekleyen arıza
 yokken gider; bakım sırasında makine durur. 30 eşleştirilmiş tekrar, kritiklik kuralı:
 
-| Strateji | Üretim (parti) | Toplam maliyet (TRY) | Arıza |
+Toplam maliyet = duruş + teknisyen işçiliği + tamir parçası + planlı bakım parçası + sensör işletme gideri
+(aylık; sensör yatırımı hariç, aşağıda ayrıca inceleniyor).
+
+| Strateji | Üretim (parti) | Toplam maliyet (TRY/ay) | Arıza |
 |---|---:|---:|---:|
-| Reaktif (arıza sonrası tamir) | 3.797 | 8,40 M | 443 |
-| Periyodik, her 0,8 × MTBF çalışmada (en iyi aralık) | 3.896 (**+%2,6**) | 6,89 M (**−%17,9**) | 255 |
-| Periyodik, her 0,3 × MTBF (çok sık) | 3.747 (−%1,3) | 9,59 M (**+%14,2**) | 92 |
-| Kestirimci, sensör hatası ±%20 | 4.038 (**+%6,4**) | 4,75 M (**−%43,5**) | 49 |
-| Kestirimci, mükemmel sensör (üst sınır) | 4.129 (+%8,7) | 3,34 M (−%60,2) | 1 |
+| Reaktif (arıza sonrası tamir) | 3.797 | 12,82 M | 443 |
+| Periyodik, her 0,9 × MTBF çalışmada (en iyi aralık) | 3.895 (**+%2,6**) | 11,30 M (**−%11,8**) | 285 |
+| Periyodik, her 0,3 × MTBF (çok sık) | 3.747 (−%1,3) | 16,92 M (**+%31,9**) | 92 |
+| Kestirimci, sensör hatası ±%20 | 4.031 (**+%6,2**) | 8,39 M (**−%34,6**) | 104 |
+| Kestirimci, mükemmel sensör (üst sınır) | 4.129 (+%8,7) | 6,07 M (−%52,7) | 1 |
 
 - **Aralık önemli:** çok sık bakım, hiç bakım yapmamaktan kötü. Maliyet eğrisi U şeklinde.
 - **Sensör kalitesinin ölçülebilir bir değeri var:** tahmin hatası arttıkça kazanç düzgün biçimde azalıyor;
   ±%40 hatalı bir sensör bile en iyi periyodik bakımı geçiyor.
 - **Önceliklendirme ve kestirim birbirinin yerine geçiyor:** kritiklik kuralı reaktif bakımda +50 parti,
-  periyodikte +12, kestirimcide ölçülebilir bir şey katmıyor; ekibi sıkıştıracak kadar arıza kalmıyor.
+  en iyi periyodikte +6, kestirimcide +2 katıyor (son ikisinin güven aralığı sıfırı içeriyor); ekibi
+  sıkıştıracak kadar arıza kalmıyor.
 - **Ana varsayım, planlı duruşun tamirden kısa olması** (burada tamirin %40'ı). Planlı bakım tamirin %70'i
-  kadar sürerse periyodik bakım reaktiften pahalıya gelir (8,67 M'ye karşı 8,40 M), kestirimci yine kazandırır
-  (7,03 M). %100'de ikisi de kaybeder. Bu varsayım panodan değiştirilebilir.
+  kadar sürerse periyodik bakım (0,8 × MTBF) reaktiften pahalıya gelir (13,02 M'ye karşı 12,82 M), kestirimci
+  yine kazandırır (10,50 M); %100'de kestirimcinin avantajı çok küçülür (12,37 M). Bu varsayım panodan
+  değiştirilebilir.
+
+### Sensör yatırımı: kendini ne zaman öder, önce hangi istasyona?
+
+Sensör, reaktif bakımla değil **sensörsüz en iyi alternatifle** (en iyi aralıklı periyodik bakım) kıyaslanıyor;
+yoksa sensör, bir bakım takviminin de sağlayacağı tasarrufu kendine yazardı. Her koşunun maliyet kalemleri ayrı
+saklandığı için pano, fiyat değişince simülasyonu yeniden koşmadan sonucu günceller.
+
+Varsayılan fiyatlar: makine başına **1.000 USD** (yaklaşık iki kablosuz titreşim sensörü, ağ geçidi payı,
+kurulum), makine başına **ayda 25 USD** (abonelik, yazılım, bağlantı), 1 USD = 51 TRY, planlı bakım parçası =
+tamir parçasının %50'si. İstasyon tamir parçası maliyetleri [`configs/textile.yaml`](configs/textile.yaml)
+içindeki mühendislik tahminleridir.
+
+- **Tüm hat (26 makine, ±%20 sensör):** 1,33 M TRY yatırım, ayda 2,91 M TRY net tasarruf,
+  **amorti ≈ 2 hafta**, ilk yıl 33,6 M TRY net kazanç.
+- **Amorti kısa, çünkü bu senaryoda duruş pahalı.** Isı haritası, kararın ne zaman zorlaştığını gösteriyor:
+  makine başına 20.000 USD'lik bir sistem ±%40 hatalı sensörle **2,3 yılda** amorti ediyor.
+- **Üretime göre değil, amortiye göre sırala.** İlk sırada boya-terbiye var (pahalı duruş ve parça, 3 günde
+  amorti). Darboğaz harman-hallaç ikinci sırada ama açık ara en çok üretimi o getiriyor (tek sensörle +84 parti).
+  Ring iplik sonda: paralel eşleri arızayı zaten karşılayan altı makine.
+- **Azalan getiri:** ilk iki istasyon, yatırımın %12'siyle tüm hattın tasarrufunun %36'sını sağlıyor. Her yeni
+  istasyonun marjinal amortisi 3 günden 1,5 aya çıkıyor.
+
+Varsayılan fiyatların kaynakları (Aralık 2026; hepsi panodan değiştirilebilir): yukarıdaki İngilizce bölümdeki
+bağlantılar (Amazon Monitron, Phase IV, Advantech/RS, Tractian, ifm, NIST AMS 100-34). Çok alıntılanan "arıza, planlı
+işin 3–5 katına mal olur" oranının izlenebilir bir birincil kaynağı bulunamadı; bu yüzden planlı bakım parça payı
+(%50) ödünç bir oran değil, açıkça belirtilmiş bir tahmindir.
 
 ### Kritiklik skoru
 
@@ -275,6 +345,8 @@ uv run pytest
 - [ ] MTBF, tamir süresi ve maliyetler hâlâ tahmin; bir tesisin kendi kayıtları aynı notebook ile
       bunların yerine konabilir.
 - [x] Periyodik ve kestirimci bakım; bakım aralığı ve sensör kalitesi taramalarıyla.
-- [ ] Planlı bakım parça maliyeti ve sensör yatırım maliyeti henüz modellenmedi.
+- [x] Tamir ve planlı bakım parçası, sensör yatırımı ve işletme gideri; amorti, fiyat × kalite duyarlılığı,
+      istasyon sıralaması.
+- [ ] Tek seferlik proje giderleri (entegrasyon, eğitim, veri altyapısı) ve sensörün öğrenme süresi modellenmedi.
 - [ ] Teknisyenler arasında yol süresi ve yetkinlik farkı yok.
 - [ ] Motorun sektörden bağımsız olduğunu göstermek için ikinci bir senaryo (ör. otomotiv montaj).

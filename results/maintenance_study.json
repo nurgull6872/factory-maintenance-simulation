@@ -1,10 +1,31 @@
 {
   "config": "configs/textile.yaml",
-  "config_sha256": "0e33250cd2fa294647d72c138259ec02fe6dac244c9ccd995cf064ee0fe43b0d",
+  "config_sha256": "6e16fe601d9039f70a2453cbd1c4b8ed45e4aae37b9df37bbd561bdbf27d54b6",
   "scenario": "Tekstil – Pamuklu Dokuma Hattı",
   "technicians": 2,
   "horizon_days": 30,
   "replications": 30,
   "base_seed": 0,
+  "deployment_baseline": {
+    "strategy": "preventive",
+    "pm_interval_factor": 0.9
+  },
+  "deployment_sensor": {
+    "health_threshold": 0.2,
+    "prediction_error": 0.2
+  },
+  "deployment_order": [
+    "dyeing",
+    "blowroom",
+    "carding",
+    "weaving",
+    "roving",
+    "drawing",
+    "winding",
+    "ring"
+  ],
+  "sensor_capex_per_machine": 51000,
+  "sensor_opex_per_machine_month": 1275,
+  "pm_parts_factor": 0.5,
   "generated": "2026-12-23"
 }

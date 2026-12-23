@@ -18,6 +18,7 @@ import json  # noqa: E402
 import charts  # noqa: E402
 from factorysim import FactoryConfig, config_from_dict, run_simulation  # noqa: E402
 from factorysim.config import STRATEGIES  # noqa: E402
+from factorysim.economics import Prices, deployment_table, investment_case, payback_grid, recost  # noqa: E402
 from factorysim.experiments import (  # noqa: E402
     paired_difference, run_replications, run_variants, summarize, sweep_technicians,
 )
@@ -30,6 +31,7 @@ st.set_page_config(page_title="Fabrika Bakım Simülasyonu", page_icon="🏭", l
 
 MAINT_KEYS = ("strategy", "pm_interval_factor", "health_threshold", "prediction_error", "pm_duration_factor")
 STUDY = ROOT / "results" / "maintenance_study"
+DEPLOYMENT = ROOT / "results" / "sensor_deployment.csv"
 
 
 # ---- data access (cached) -------------------------------------------------------------
@@ -66,6 +68,27 @@ def load_study() -> tuple[pd.DataFrame, dict] | None:
     if not STUDY.with_suffix(".csv").exists():
         return None
     return pd.read_csv(STUDY.with_suffix(".csv")), json.loads(STUDY.with_suffix(".json").read_text(encoding="utf-8"))
+
+
+@st.cache_data(show_spinner=False)
+def load_deployment() -> pd.DataFrame | None:
+    if not DEPLOYMENT.exists():
+        return None
+    return pd.read_csv(DEPLOYMENT).fillna({"stations": ""})
+
+
+@st.cache_data(show_spinner=False)
+def cached_deployment(yaml_text: str, technicians: int, days: int, reps: int, seed: int,
+                      baseline: tuple, sensor: tuple, stations: tuple[str, ...]) -> pd.DataFrame:
+    base = build_config(yaml_text, technicians, days).with_maintenance(**dict(baseline), **dict(sensor))
+    chosen = base.with_maintenance(station_strategies=tuple((sid, "predictive") for sid in stations))
+    return run_variants({"baseline": base, "chosen": chosen}, [TREATMENT], reps, seed, workers=1)
+
+
+def fmt_months(m: float) -> str:
+    if m == float("inf"):
+        return "kazanç yok"
+    return f"{fmt_num(m * 30)} gün" if m < 1 else f"{fmt_num(m, 1)} ay"
 
 
 def fmt_money(x: float, currency: str) -> str:
@@ -148,8 +171,9 @@ st.markdown(
 with st.spinner(f"{reps} tekrar × 2 kural simüle ediliyor..."):
     df = cached_replications(yaml_text, technicians, days, reps, int(seed), maint)
 
-tab_results, tab_maint, tab_line, tab_run, tab_whatif, tab_method = st.tabs(
-    ["📊 Sonuçlar", "🛠️ Bakım stratejisi", "🏭 Hat yapısı", "🔍 Tek koşu detayı", "👷 Teknisyen sayısı", "ℹ️ Yöntem"]
+tab_results, tab_maint, tab_invest, tab_line, tab_run, tab_whatif, tab_method = st.tabs(
+    ["📊 Sonuçlar", "🛠️ Bakım stratejisi", "💰 Sensör yatırımı", "🏭 Hat yapısı", "🔍 Tek koşu detayı",
+     "👷 Teknisyen sayısı", "ℹ️ Yöntem"]
 )
 
 # ---- results ---------------------------------------------------------------------------------------
@@ -338,6 +362,126 @@ with tab_maint:
                   delta_color="inverse")
         st.caption(f"{technicians} teknisyen, {days} gün, {reps} tekrar, {TREATMENT} kuralı.")
 
+# ---- sensor investment -----------------------------------------------------------------------------------
+with tab_invest:
+    st.markdown(
+        "**Sensör yatırımı kendini ne zaman öder, önce hangi istasyona takılmalı?** Kestirimci bakım, "
+        "sensörsüz en iyi alternatifle, yani **en iyi aralıkla yapılan periyodik bakımla** karşılaştırılıyor. "
+        "Böylece tasarrufun yalnızca sensörden gelen kısmı ölçülüyor. Fiyatları değiştirdiğinizde "
+        "simülasyon yeniden koşmaz: her koşunun maliyet kalemleri ayrı saklandığı için sonuç anında güncellenir."
+    )
+    study = load_study()
+    dep = load_deployment()
+    if study is None or dep is None:
+        st.warning("Hazır analiz bulunamadı. `uv run python scripts/maintenance_study.py configs/textile.yaml` çalıştırın.")
+    else:
+        sdf, meta = study
+        cur = cfg.currency
+        c = st.columns(5)
+        fx = c[0].number_input(f"1 USD = ? {cur}", 1.0, 1000.0, 51.0, step=0.5,
+                               help="TCMB gösterge kuru, Aralık 2026: ≈ 51")
+        capex_usd = c[1].number_input("Sensör yatırımı (USD/makine)", 0, 50_000,
+                                      int(round(meta["sensor_capex_per_machine"] / 51 / 50) * 50), step=100,
+                                      help="Donanım, ağ geçidi payı ve kurulum. Piyasa: 115–580 USD/sensör; "
+                                           "makine başına 1–3 sensör.")
+        opex_usd = c[2].number_input("İşletme (USD/makine/ay)", 0, 2_000,
+                                     int(round(meta["sensor_opex_per_machine_month"] / 51)), step=5,
+                                     help="Abonelik, yazılım, bağlantı, pil. Piyasa: 4–10 USD/sensör/ay + yazılım.")
+        pm_parts = c[3].slider("Planlı bakım parçası (tamir parçasına göre)", 0.0, 1.5,
+                               float(meta["pm_parts_factor"]), 0.1, format="%.1f",
+                               help="0,5 = planlı bakımda bir tamirin yarısı kadar parça değişir.")
+        parts_scale = c[4].slider("Yedek parça fiyat çarpanı", 0.5, 3.0, 1.0, 0.25,
+                                  help="Tüm parça maliyetlerini birlikte ölçekler (kur, enflasyon).")
+        prices = Prices(capex_usd * fx, opex_usd * fx, pm_parts, parts_scale, meta["horizon_days"])
+
+        kr = sdf[(sdf["policy"] == TREATMENT) & (sdf["pm_duration_factor"] == 0.4)]
+        costed = recost(kr, prices)
+        means = costed.groupby("variant")["total_cost"].mean()
+        prev_names = costed.loc[costed["strategy"] == "preventive", "variant"].unique()
+        best_prev = means[prev_names].idxmin()
+        sens = meta["deployment_sensor"]
+        all_pred = f"predictive thr={sens['health_threshold']} err={sens['prediction_error']}"
+        case = investment_case(costed[costed["variant"] == best_prev], costed[costed["variant"] == all_pred], prices)
+
+        st.markdown(f"##### Tüm hatta sensör (eşik %{sens['health_threshold'] * 100:.0f}, "
+                    f"tahmin hatası ±%{sens['prediction_error'] * 100:.0f})")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Amorti süresi", fmt_months(case["payback_months"]))
+        k2.metric("Yatırım", fmt_money(case["capex"], cur), f"{case['sensor_machines']:.0f} makine",
+                  delta_color="off", delta_arrow="off")
+        k3.metric("Aylık net tasarruf", fmt_money(case["monthly_saving"], cur),
+                  help="İşletme gideri düşülmüş; karşılaştırma: en iyi periyodik bakım.")
+        k4.metric("İlk yıl net kazanç", fmt_money(case["first_year_net"], cur))
+        st.caption(f"Karşılaştırma: sensörsüz en iyi alternatif, periyodik bakım "
+                   f"({fmt_num(float(best_prev.split('=')[1]), 1)} × MTBF). {TREATMENT} kuralı, "
+                   f"{meta['technicians']} teknisyen, {meta['replications']} tekrar.")
+
+        rows = []
+        for name, v in [("Reaktif", "reactive"), ("Periyodik (en iyi)", best_prev), ("Kestirimci (tüm hat)", all_pred)]:
+            g = costed[costed["variant"] == v].mean(numeric_only=True)
+            rows.append({"Strateji": name, "Duruş": g["downtime_cost"], "Teknisyen işçiliği": g["labor_cost"],
+                         "Tamir parçası": g["repair_parts_cost"], "Planlı bakım parçası": g["pm_parts_cost"],
+                         "Sensör işletme": g["sensor_opex"], "Toplam": g["total_cost"]})
+        ct = pd.DataFrame(rows)
+        with st.expander(f"Aylık maliyet kalemleri ({cur})"):
+            st.dataframe(ct.set_index("Strateji").map(lambda x: fmt_num(x)), width="stretch")
+            st.caption("Kestirimci bakım daha çok planlı bakım parçası harcar ama arızaları, dolayısıyla duruşu ve "
+                       "tamir parçasını azaltır. Sensör yatırımı bu tabloya dahil değildir (tek seferlik).")
+
+        capex_steps_usd = [250, 500, 1000, 2000, 5000, 10000, 20000]
+        grid = payback_grid(sdf[sdf["pm_duration_factor"] == 0.4], prices,
+                            [u * fx for u in capex_steps_usd], best_prev)
+        labels = {u * fx: f"{fmt_num(u)} $" for u in capex_steps_usd}
+        st.plotly_chart(charts.payback_heatmap(grid, labels), width="stretch")
+        st.caption(
+            "Her sensör kalitesi için en düşük maliyetli bakım eşiği kullanıldı. Ucuz ama gürültülü bir sensör, "
+            "pahalı ama isabetli bir sensörden daha geç amorti edebilir: tahmin hatası arttıkça bakım ya erken "
+            "yapılır ya da makine bakımdan önce bozulur."
+        )
+
+        st.markdown("##### Sensör önce hangi istasyona?")
+        names = {s.id: s.name for s in cfg.stations}
+        tbl = deployment_table(dep, prices)
+        single = tbl[tbl["stage"] == "single"].sort_values("payback_months").reset_index(drop=True)
+        single["rank"] = range(1, len(single) + 1)   # re-rank with current prices
+        cum = tbl[tbl["stage"] == "cumulative"]
+        left, right = st.columns(2)
+        left.plotly_chart(charts.deployment_payback(single, names), width="stretch")
+        right.plotly_chart(charts.deployment_curve(cum, names, cur), width="stretch")
+        top = single.iloc[0]
+        st.info(
+            f"Mevcut fiyatlarla en hızlı geri dönen istasyon **{names[top['stations']]}**: "
+            f"{top['sensor_machines']:.0f} makine için {fmt_money(top['capex'], cur)} yatırım, "
+            f"amorti {fmt_months(top['payback_months'])}. Sağdaki eğri, istasyonlar bu sırayla eklendikçe "
+            "her yeni istasyonun daha az ek tasarruf getirdiğini gösteriyor."
+        )
+        st.caption(
+            f"Analiz: önce her istasyona tek başına sensör takıldı ({len(single)} senaryo), istasyonlar amorti "
+            f"süresine göre sıralandı ({', '.join(names[s] for s in meta['deployment_order'])}), sonra bu sırayla "
+            "birer birer eklendi. Diğer istasyonlar periyodik bakımda kalır. Sıralama simülasyon fiyatlarıyla "
+            "yapıldı; soldaki grafik güncel fiyatlarla yeniden sıralanır."
+        )
+
+        st.divider()
+        st.subheader("Kendi yerleşiminizi deneyin")
+        chosen = st.multiselect("Sensör takılacak istasyonlar", [s.id for s in cfg.stations],
+                                default=meta["deployment_order"][:2], format_func=names.get)
+        if st.button("Seçili istasyonlarla simüle et", type="primary", disabled=not chosen):
+            with st.spinner("Simüle ediliyor..."):
+                live = cached_deployment(yaml_text, technicians, days, reps, int(seed),
+                                         tuple(meta["deployment_baseline"].items()), tuple(sens.items()),
+                                         tuple(chosen))
+            lp = Prices(prices.sensor_capex_per_machine, prices.sensor_opex_per_machine_month,
+                        pm_parts, parts_scale, days)
+            live = recost(live, lp)
+            lc = investment_case(live[live["variant"] == "baseline"], live[live["variant"] == "chosen"], lp)
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Amorti süresi", fmt_months(lc["payback_months"]))
+            c2.metric("Aylık net tasarruf", fmt_money(lc["monthly_saving"], cur))
+            c3.metric(f"Üretim farkı ({unit})", signed(lc["throughput_gain"]))
+            st.caption(f"Yatırım {fmt_money(lc['capex'], cur)} ({lc['sensor_machines']:.0f} makine). "
+                       f"Karşılaştırma: tüm hatta periyodik bakım. {technicians} teknisyen, {days} gün, {reps} tekrar.")
+
 # ---- line structure -----------------------------------------------------------------------------------
 with tab_line:
     st.plotly_chart(charts.station_capacity(cfg.stations, cfg.bottleneck_station.id), width="stretch")
@@ -449,9 +593,18 @@ Bir teknisyen boşa çıktığı anda bekleyen her arızalı makine için yenide
   Bakım talebi gelince makine çalışmaya devam eder; teknisyen gelince durur. Teknisyenler planlı bakıma
   yalnızca bekleyen arıza yokken gider.
 
+### Maliyet ve yatırım
+- Toplam maliyet = duruş + teknisyen işçiliği + tamir parçası + planlı bakım parçası + sensör işletme gideri.
+- Planlı bakım parçası, istasyonun tamir parçası maliyetinin bir oranıdır (varsayılan %50: arıza, çevre
+  parçalara zarar vermediği için planlı değişim daha ucuzdur).
+- **Amorti süresi** = sensör yatırımı ÷ aylık net tasarruf. Tasarruf, sensörsüz en iyi alternatif olan
+  periyodik bakıma göre ölçülür; reaktif bakıma göre ölçülse sensör, periyodik bakımın da sağlayabileceği
+  kazancı kendine yazmış olurdu.
+
 ### Sınırlamalar
 - MTBF seviyeleri, tamir süreleri ve maliyetler tekstile özgü mühendislik tahminleridir. Veriden yalnızca ömür
   dağılımının *şekli* aktarıldı.
-- Planlı bakımın parça maliyeti ve sensör yatırım maliyeti henüz modellenmiyor.
+- Sensör ve parça fiyatları piyasa araştırması ve tahmindir (Aralık 2026). Kurulum projesi, eğitim ve
+  veri altyapısı gibi tek seferlik proje giderleri ile sensörün öğrenme süresi modele dahil değildir.
 - Teknisyenler arasında yol süresi ve yetkinlik farkı yok.
 """)

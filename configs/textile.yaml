@@ -5,9 +5,17 @@
 #   weibull_shape: 2.17 for every station, estimated with a censored Weibull fit
 #     on the Microsoft Azure Predictive Maintenance data (2,897 component lives,
 #     95% bootstrap CI 2.06-2.28). See notebooks/01_failure_calibration.ipynb.
-#   mtbf_hours, mttr_hours, costs: engineering estimates for a weaving mill. The
-#     reference data has no repair durations and is not textile-specific, so only
-#     the *shape* of the life distribution is transferred.
+#   mtbf_hours, mttr_hours, downtime and parts costs: engineering estimates for a
+#     weaving mill. The reference data has no repair durations and is not
+#     textile-specific, so only the *shape* of the life distribution is transferred.
+#
+# Sensor economics (market research, Dec 2026; 1 USD = 51 TRY, CBRT ~51.05 on 10 Dec)
+#   capex  1,000 USD per machine: ~2 wireless vibration sensors (115-580 USD each),
+#          gateway share and installation. Published points: Amazon Monitron 5-pack
+#          575 USD; industrial wireless sensor 579 USD; multi-sensor setups ~3,000 USD.
+#   opex   25 USD per machine per month: Monitron service 4.17 USD/sensor/month,
+#          a vendor's diagnostics 9 EUR/sensor/month, plus software/connectivity.
+#   See README "Sources" for links.
 
 name: "Tekstil – Pamuklu Dokuma Hattı"
 description: >
@@ -24,6 +32,14 @@ criticality:
   impact_floor: 0.1
   urgency_floor: 0.5
 
+maintenance:
+  strategy: reactive
+  pm_parts_factor: 0.5       # PM parts = 50% of a repair's parts (estimate: no collateral damage)
+
+costs:
+  sensor_capex_per_machine: 51000       # 1,000 USD
+  sensor_opex_per_machine_month: 1275   # 25 USD
+
 stations:
   - id: blowroom
     name: "Harman-Hallaç"
@@ -33,6 +49,7 @@ stations:
     mttr_hours: 2.5
     weibull_shape: 2.17
     downtime_cost_per_hour: 18000
+    repair_parts_cost: 18000
     buffer_after: 12
 
   - id: carding
@@ -43,6 +60,7 @@ stations:
     mttr_hours: 2.0
     weibull_shape: 2.17
     downtime_cost_per_hour: 6000
+    repair_parts_cost: 12000
     buffer_after: 12
 
   - id: drawing
@@ -53,6 +71,7 @@ stations:
     mttr_hours: 1.5
     weibull_shape: 2.17
     downtime_cost_per_hour: 7000
+    repair_parts_cost: 6000
     buffer_after: 10
 
   - id: roving
@@ -63,6 +82,7 @@ stations:
     mttr_hours: 2.0
     weibull_shape: 2.17
     downtime_cost_per_hour: 7000
+    repair_parts_cost: 6000
     buffer_after: 10
 
   - id: ring
@@ -73,6 +93,7 @@ stations:
     mttr_hours: 1.5
     weibull_shape: 2.17
     downtime_cost_per_hour: 3500
+    repair_parts_cost: 4000
     buffer_after: 15
 
   - id: winding
@@ -83,6 +104,7 @@ stations:
     mttr_hours: 1.5
     weibull_shape: 2.17
     downtime_cost_per_hour: 6000
+    repair_parts_cost: 5000
     buffer_after: 15
 
   - id: weaving
@@ -93,6 +115,7 @@ stations:
     mttr_hours: 2.0
     weibull_shape: 2.17
     downtime_cost_per_hour: 3000
+    repair_parts_cost: 9000
     buffer_after: 10
 
   - id: dyeing
@@ -103,3 +126,4 @@ stations:
     mttr_hours: 4.0
     weibull_shape: 2.17
     downtime_cost_per_hour: 15000
+    repair_parts_cost: 25000

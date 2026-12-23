@@ -1,7 +1,10 @@
-"""Maintenance strategy study: reactive vs preventive (interval sweep) vs predictive (sensor sweep).
+"""Maintenance strategy study: reactive vs preventive (interval sweep) vs predictive (sensor sweep),
+plus a sensor deployment study: which stations should get sensors first?
 
-Writes results/maintenance_study.csv (one row per variant x policy x replication)
-and results/maintenance_study.json (metadata), which the dashboard reads.
+Writes, for the dashboard:
+  results/maintenance_study.csv   one row per variant x policy x replication
+  results/sensor_deployment.csv   station-by-station predictive deployment (criticality policy)
+  results/maintenance_study.json  metadata
 
     uv run python scripts/maintenance_study.py configs/textile.yaml --reps 30
 """
@@ -25,6 +28,9 @@ PREVENTIVE_INTERVALS = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.5]
 THRESHOLDS = [0.1, 0.2, 0.3]
 ERRORS = [0.0, 0.1, 0.2, 0.3, 0.4]
 PM_DURATION_CHECK = [0.7, 1.0]   # robustness of the "PM takes 40% of a repair" assumption
+DEPLOY_ERROR = 0.2   # realistic sensor for the deployment study; its threshold is tuned from the sweep
+COST_COLUMNS = ["downtime_cost", "labor_cost", "repair_parts_cost", "pm_parts_base", "pm_parts_cost",
+                "sensor_machines", "sensor_opex", "total_cost"]
 
 
 def build_variants(cfg):
@@ -50,6 +56,41 @@ def build_variants(cfg):
     return variants, pd.DataFrame(meta)
 
 
+def deployment_study(cfg, reps, seed, deploy_base, deploy_sensor):
+    """Rank stations by sensor payback, then deploy cumulatively in that order.
+
+    Stations without sensors keep `deploy_base` (the best sensor-free strategy), so the
+    payback measures what the sensor adds on top of good preventive maintenance.
+    """
+    base = cfg.with_maintenance(**deploy_base, **deploy_sensor)
+    capex = cfg.costs.sensor_capex_per_machine
+    single = {"baseline": base}
+    for s in cfg.stations:
+        single[f"only {s.id}"] = base.with_maintenance(station_strategies=((s.id, "predictive"),))
+    df1 = run_variants(single, ["Kritiklik"], reps, seed)
+    mean = df1.groupby("variant")["total_cost"].mean()
+    rank = []
+    for s in cfg.stations:
+        saving = mean["baseline"] - mean[f"only {s.id}"]          # per horizon, opex included
+        months = cfg.horizon_days / 30.0
+        payback = capex * s.machines / (saving / months) if saving > 0 else float("inf")
+        rank.append((payback, s.id))
+    order = [sid for _, sid in sorted(rank)]
+
+    cumulative = {}
+    for i in range(1, len(order) + 1):
+        chosen = tuple((sid, "predictive") for sid in order[:i])
+        cumulative[f"top {i}"] = base.with_maintenance(station_strategies=chosen)
+    df2 = run_variants(cumulative, ["Kritiklik"], reps, seed)
+
+    df1["stage"], df2["stage"] = "single", "cumulative"
+    df1["stations"] = df1["variant"].str.replace("only ", "", regex=False).replace("baseline", "")
+    df2["stations"] = df2["variant"].map(lambda v: ",".join(order[: int(v.split()[1])]))
+    df2["rank"] = df2["variant"].map(lambda v: int(v.split()[1]))
+    df1["rank"] = df1["stations"].map(lambda sid: order.index(sid) + 1 if sid else 0)
+    return pd.concat([df1, df2], ignore_index=True), order
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("config")
@@ -69,9 +110,21 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     keep = ["variant", "strategy", "pm_interval_factor", "health_threshold", "prediction_error",
             "pm_duration_factor", "policy", "replication", "throughput", "failures", "pms_completed",
-            "technician_utilization", "unplanned_downtime_h", "planned_downtime_h", "downtime_cost",
-            "labor_cost", "total_cost", "bottleneck_mean_wait_h", "mean_availability"]
+            "technician_utilization", "unplanned_downtime_h", "planned_downtime_h",
+            "bottleneck_mean_wait_h", "mean_availability", *COST_COLUMNS]
     df[keep].round(4).to_csv(out.with_suffix(".csv"), index=False)
+
+    kr = df[(df["policy"] == "Kritiklik") & (df["strategy"] == "preventive") & (df["pm_duration_factor"] == 0.4)]
+    best_k = float(kr.groupby("pm_interval_factor")["total_cost"].mean().idxmin())
+    deploy_base = dict(strategy="preventive", pm_interval_factor=best_k)
+    kp = df[(df["policy"] == "Kritiklik") & (df["strategy"] == "predictive") & (df["pm_duration_factor"] == 0.4)
+            & (df["prediction_error"] == DEPLOY_ERROR)]
+    best_thr = float(kp.groupby("health_threshold")["total_cost"].mean().idxmin())
+    deploy_sensor = dict(health_threshold=best_thr, prediction_error=DEPLOY_ERROR)
+    dep, order = deployment_study(cfg, args.reps, args.seed, deploy_base, deploy_sensor)
+    dep_keep = ["stage", "variant", "stations", "rank", "replication", "throughput", "failures",
+                "pms_completed", "technician_utilization", *COST_COLUMNS]
+    dep[dep_keep].round(4).to_csv(out.parent / "sensor_deployment.csv", index=False)
     out.with_suffix(".json").write_text(json.dumps({
         "config": cfg_path.as_posix(),
         "config_sha256": hashlib.sha256(cfg_path.read_bytes()).hexdigest(),
@@ -80,9 +133,16 @@ def main() -> None:
         "horizon_days": cfg.horizon_days,
         "replications": args.reps,
         "base_seed": args.seed,
+        "deployment_baseline": deploy_base,
+        "deployment_sensor": deploy_sensor,
+        "deployment_order": order,
+        "sensor_capex_per_machine": cfg.costs.sensor_capex_per_machine,
+        "sensor_opex_per_machine_month": cfg.costs.sensor_opex_per_machine_month,
+        "pm_parts_factor": cfg.maintenance.pm_parts_factor,
         "generated": date.today().isoformat(),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"{len(variants)} variants x 2 policies x {args.reps} reps = {len(df)} runs in {time.time() - t0:.0f}s")
+    print(f"{len(variants)} variants x 2 policies x {args.reps} reps + deployment ({len(dep)} runs) "
+          f"in {time.time() - t0:.0f}s; deployment order: {order}")
     print(f"wrote {out.with_suffix('.csv').relative_to(ROOT)}")
 
 

@@ -93,6 +93,13 @@ def _collect(factory: Factory, policy: str, seed: int) -> SimulationResult:
     busy_h = sum(factory.crew.busy_minutes) / MIN_PER_HOUR
     downtime_cost = float(machines["downtime_cost"].sum())
     labor_cost = busy_h * cfg.technician_hourly_cost
+    parts = {s.id: s.repair_parts_cost for s in cfg.stations}
+    repair_parts_cost = float(sum(parts[r.machine.station.id] for r in factory.crew.completed))
+    # PM parts at factor 1, so the dashboard can rescale them without re-running
+    pm_parts_base = float(sum(parts[p.machine.station.id] for p in factory.crew.completed_pm))
+    pm_parts_cost = pm_parts_base * cfg.maintenance.pm_parts_factor
+    months = cfg.horizon_days / 30.0
+    sensor_opex = cfg.sensor_machines * cfg.costs.sensor_opex_per_machine_month * months
     bottleneck_id = cfg.bottleneck_station.id
 
     kpis = {
@@ -116,6 +123,11 @@ def _collect(factory: Factory, policy: str, seed: int) -> SimulationResult:
         "mean_availability": float(machines["availability"].mean()),
         "downtime_cost": downtime_cost,
         "labor_cost": labor_cost,
-        "total_cost": downtime_cost + labor_cost,
+        "repair_parts_cost": repair_parts_cost,
+        "pm_parts_base": pm_parts_base,
+        "pm_parts_cost": pm_parts_cost,
+        "sensor_machines": float(cfg.sensor_machines),
+        "sensor_opex": sensor_opex,
+        "total_cost": downtime_cost + labor_cost + repair_parts_cost + pm_parts_cost + sensor_opex,
     }
     return SimulationResult(policy, seed, cfg, kpis, machines, repairs, output, pms)

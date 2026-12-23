@@ -79,9 +79,10 @@ class Machine:
     def _sample_pm_trigger(self, ttf: float) -> float:
         """Operating minutes from now until a PM is requested (inf = never)."""
         m = self.factory.config.maintenance
-        if m.strategy == "preventive":
+        strategy = m.strategy_for(self.station.id)
+        if strategy == "preventive":
             return m.pm_interval_factor * self.station.mtbf_hours * MIN_PER_HOUR
-        if m.strategy == "predictive":
+        if strategy == "predictive":
             # observed health = true remaining share + error; request PM when observed < threshold
             error = float(self._sensor_rng.normal(0.0, m.prediction_error)) if m.prediction_error > 0 else 0.0
             trigger_health = m.health_threshold - error

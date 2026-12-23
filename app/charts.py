@@ -303,3 +303,94 @@ def policy_gain_by_strategy(rows: list[dict], unit: str) -> go.Figure:
     fig.update_layout(bargap=0.45)
     fig.update_yaxes(title=f"Kritiklik kuralının ek üretimi ({unit})")
     return _base(fig, "Önceliklendirmenin değeri stratejiye bağlı", height=340)
+
+
+# ---- investment ---------------------------------------------------------------
+PAYBACK_BINS = [(1, "< 1 ay", "#cce3fd"), (3, "1–3 ay", "#84b9f3"), (6, "3–6 ay", "#519ced"),
+                (12, "6–12 ay", "#2370cd"), (24, "1–2 yıl", "#1757ac"), (float("inf"), "> 2 yıl", "#0e3d7e")]
+
+
+def _payback_text(m: float) -> str:
+    if m == float("inf"):
+        return "kazanç yok"
+    if m < 1:
+        return f"{m * 30:.0f} gün"
+    return f"{m:.1f} ay".replace(".", ",")
+
+
+def payback_heatmap(grid: pd.DataFrame, capex_labels: dict[float, str]) -> go.Figure:
+    """Payback months over sensor price (x) x sensor error (y), binned on a one-hue blue ramp."""
+    xs = sorted(grid["capex_per_machine"].unique())
+    ys = sorted(grid["prediction_error"].unique())
+    piv = grid.pivot(index="prediction_error", columns="capex_per_machine", values="payback_months").loc[ys, xs]
+    thr = grid.pivot(index="prediction_error", columns="capex_per_machine", values="threshold").loc[ys, xs]
+    z = [[next(i for i, (hi, _, _) in enumerate(PAYBACK_BINS) if v < hi) if v != float("inf") else len(PAYBACK_BINS) - 1
+          for v in row] for row in piv.values]
+    n = len(PAYBACK_BINS)
+    scale = []
+    for i, (_, _, c) in enumerate(PAYBACK_BINS):
+        scale += [[i / n, c], [(i + 1) / n, c]]
+    xl = [capex_labels[x] for x in xs]
+    yl = [f"±%{y * 100:.0f}" for y in ys]
+    text = [[_payback_text(v) for v in row] for row in piv.values]
+    fig = go.Figure(go.Heatmap(
+        z=z, x=xl, y=yl, zmin=-0.5, zmax=n - 0.5, colorscale=scale, xgap=2, ygap=2, showscale=False,
+        customdata=[[[t, f"%{th * 100:.0f}"] for t, th in zip(tr, hr)] for tr, hr in zip(text, thr.values)],
+        hovertemplate="Sensör: %{x}/makine<br>Tahmin hatası: %{y}<br>Amorti: %{customdata[0]}"
+                      "<br>Kullanılan eşik: %{customdata[1]}<extra></extra>",
+    ))
+    for yi, row in enumerate(z):
+        for xi, b in enumerate(row):
+            fig.add_annotation(x=xl[xi], y=yl[yi], text=text[yi][xi], showarrow=False,
+                               font=dict(size=12, color=INK if b <= 1 else SURFACE))
+    for _, label, c in PAYBACK_BINS:   # legend swatches
+        fig.add_trace(go.Scatter(x=[None], y=[None], mode="markers", name=label,
+                                 marker=dict(symbol="square", size=12, color=c)))
+    fig.update_xaxes(title="Sensör yatırımı (makine başına)", type="category")
+    fig.update_yaxes(title="Sensör tahmin hatası", type="category", gridcolor=SURFACE)
+    fig = _base(fig, "Amorti süresi: sensör fiyatı × sensör kalitesi", height=380)
+    fig.update_layout(legend=dict(orientation="h", yanchor="top", y=-0.22, xanchor="left", x=0))
+    return fig
+
+
+def deployment_payback(single: pd.DataFrame, station_names: dict[str, str]) -> go.Figure:
+    """Horizontal bars: payback of putting sensors on one station only, best first."""
+    s = single.sort_values("rank", ascending=False)
+    names = [station_names[sid] for sid in s["stations"]]
+    fig = go.Figure(go.Bar(
+        x=s["payback_months"] * 30, y=names, orientation="h", marker_color=STRATEGY_COLORS["predictive"],
+        text=[_payback_text(m) for m in s["payback_months"]], textposition="outside",
+        textfont=dict(color=INK_2),
+        customdata=s[["sensor_machines", "monthly_saving"]].values,
+        hovertemplate="%{y}<br>Sensörlü makine: %{customdata[0]:.0f}<br>Aylık tasarruf: %{customdata[1]:,.0f}"
+                      "<br>Amorti: %{text}<extra></extra>",
+    ))
+    fig.update_xaxes(title="Amorti süresi (gün)", showgrid=True, gridcolor=GRID,
+                     range=[0, 1.18 * float((s["payback_months"] * 30).replace(float("inf"), 0).max() or 1)])
+    fig.update_yaxes(gridcolor=SURFACE)
+    return _base(fig, "Tek istasyona sensör takılırsa", height=340)
+
+
+def deployment_curve(cum: pd.DataFrame, station_names: dict[str, str], currency: str) -> go.Figure:
+    """Cumulative deployment in ranked order: total capex (x) vs monthly saving (y)."""
+    c = cum.sort_values("rank")
+    xs = [0.0, *c["capex"]]
+    ys = [0.0, *c["monthly_saving"]]
+    added = ["", *[station_names[s.split(",")[-1]] for s in c["stations"]]]
+    # first steps sit close together near the origin: push their labels right, then alternate
+    pos = ["top left", "bottom right", "middle right"] + [
+        "top left" if i % 3 else "bottom right" for i in range(len(xs) - 3)]
+    fig = go.Figure(go.Scatter(
+        x=xs, y=ys, mode="lines+markers+text", text=added, textposition=pos[:len(xs)],
+        textfont=dict(color=INK_2, size=11),
+        line=dict(color=STRATEGY_COLORS["predictive"], width=2),
+        marker=dict(size=8, line=dict(color=SURFACE, width=2)),
+        customdata=[[0, float("nan")], *c[["rank", "marginal_payback_months"]].values.tolist()],
+        hovertemplate=f"+ %{{text}}<br>Toplam yatırım: %{{x:,.0f}} {currency}"
+                      f"<br>Aylık tasarruf: %{{y:,.0f}} {currency}<extra></extra>",
+        showlegend=False,
+    ))
+    fig.update_xaxes(title=f"Toplam sensör yatırımı ({currency})", showgrid=True, gridcolor=GRID)
+    fig.update_yaxes(title=f"Aylık tasarruf ({currency})", range=[0, 1.15 * max(max(ys), 1)])
+    fig.update_xaxes(range=[-0.03 * max(xs), 1.08 * max(xs)])
+    return _base(fig, "Sırayla sensör eklendikçe: azalan getiri", height=340)

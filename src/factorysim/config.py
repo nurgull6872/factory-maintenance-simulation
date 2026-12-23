@@ -24,6 +24,7 @@ class StationConfig:
     repair_cv: float = 0.5           # coefficient of variation of repair time (lognormal)
     process_cv: float = 0.0          # variability of processing time (0 = deterministic)
     buffer_after: int | None = None  # capacity of the buffer feeding the next station
+    repair_parts_cost: float = 0.0   # spare parts used by one failure repair
 
     @property
     def capacity_per_min(self) -> float:
@@ -58,16 +59,35 @@ class MaintenanceConfig:
     health_threshold: float = 0.25
     prediction_error: float = 0.10
     pm_duration_factor: float = 0.4   # PM duration as a share of the station's MTTR
+    pm_parts_factor: float = 0.5      # PM parts cost as a share of the station's repair parts cost
+    # per-station overrides of `strategy`, e.g. (("blowroom", "predictive"),)
+    station_strategies: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self):
-        if self.strategy not in STRATEGIES:
-            raise ValueError(f"maintenance.strategy must be one of {STRATEGIES}")
+        if isinstance(self.station_strategies, dict):
+            object.__setattr__(self, "station_strategies", tuple(self.station_strategies.items()))
+        for _, strat in ((None, self.strategy), *self.station_strategies):
+            if strat not in STRATEGIES:
+                raise ValueError(f"maintenance strategy must be one of {STRATEGIES}, got {strat!r}")
+        if self.pm_parts_factor < 0:
+            raise ValueError("pm_parts_factor must be >= 0")
         if self.pm_interval_factor <= 0 or self.pm_duration_factor <= 0:
             raise ValueError("pm_interval_factor and pm_duration_factor must be > 0")
         if not 0 < self.health_threshold < 1:
             raise ValueError("health_threshold must be between 0 and 1")
         if self.prediction_error < 0:
             raise ValueError("prediction_error must be >= 0")
+
+    def strategy_for(self, station_id: str) -> str:
+        return dict(self.station_strategies).get(station_id, self.strategy)
+
+
+@dataclass(frozen=True)
+class CostConfig:
+    """Sensor economics for predictive maintenance (per monitored machine)."""
+
+    sensor_capex_per_machine: float = 0.0        # one-off hardware + installation
+    sensor_opex_per_machine_month: float = 0.0   # subscription, connectivity, batteries
 
 
 @dataclass(frozen=True)
@@ -83,6 +103,7 @@ class FactoryConfig:
     description: str = ""
     criticality: CriticalityConfig = field(default_factory=CriticalityConfig)
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
+    costs: CostConfig = field(default_factory=CostConfig)
 
     @property
     def horizon_min(self) -> float:
@@ -99,6 +120,11 @@ class FactoryConfig:
     @property
     def total_machines(self) -> int:
         return sum(s.machines for s in self.stations)
+
+    @property
+    def sensor_machines(self) -> int:
+        """Machines that need a sensor: those at stations running predictive maintenance."""
+        return sum(s.machines for s in self.stations if self.maintenance.strategy_for(s.id) == "predictive")
 
     def with_overrides(self, **changes: Any) -> "FactoryConfig":
         """Return a copy with top-level fields replaced (e.g. technicians=3)."""
@@ -132,7 +158,11 @@ def config_from_dict(d: dict[str, Any]) -> FactoryConfig:
             raise ValueError(f"station {s.id}: buffer_after must be >= 1 (only the last station may omit it)")
     crit = CriticalityConfig(**d.pop("criticality", {}))
     maint = MaintenanceConfig(**d.pop("maintenance", {}))
-    return FactoryConfig(stations=stations, criticality=crit, maintenance=maint, **d)
+    unknown = {sid for sid, _ in maint.station_strategies} - {s.id for s in stations}
+    if unknown:
+        raise ValueError(f"station_strategies refers to unknown stations: {sorted(unknown)}")
+    costs = CostConfig(**d.pop("costs", {}))
+    return FactoryConfig(stations=stations, criticality=crit, maintenance=maint, costs=costs, **d)
 
 
 def load_config(path: str | Path) -> FactoryConfig:
