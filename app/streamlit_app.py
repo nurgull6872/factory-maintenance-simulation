@@ -75,7 +75,7 @@ with st.sidebar:
 
     technicians = st.slider("Teknisyen sayısı", 1, 6, base_cfg.technicians)
     days = st.slider("Simülasyon süresi (gün)", 7, 90, int(base_cfg.horizon_days), step=1)
-    reps = st.slider("Monte Carlo tekrar sayısı", 5, 50, 20, step=5,
+    reps = st.slider("Monte Carlo tekrar sayısı", 5, 50, 30, step=5,
                      help="Her kural aynı rastgele arıza senaryolarıyla bu kadar kez çalıştırılır.")
     seed = st.number_input("Başlangıç seed", 0, 10_000, 0, step=1)
     st.caption(
