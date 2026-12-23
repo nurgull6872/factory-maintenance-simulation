@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING:
     import simpy
 
-    from .model import Factory, Machine
+    from .model import Factory, Machine, Technician
 
 
 @dataclass
@@ -27,14 +27,19 @@ class RepairRequest:
     finished_at: float | None = None
     technician: int | None = None
     score_at_dispatch: dict[str, float] = field(default_factory=dict)
+    skill: str = "mech"           # skill the failure needs: mech | elec
+    dispatched_at: float | None = None
+    travel_minutes: float = 0.0
 
 
 class Policy(Protocol):
     name: str
 
-    def select(self, pending: list[RepairRequest], factory: "Factory") -> RepairRequest: ...
+    def select(self, pending: list[RepairRequest], factory: "Factory",
+               technician: "Technician | None" = None) -> RepairRequest: ...
 
-    def explain(self, request: RepairRequest, factory: "Factory") -> dict[str, float]: ...
+    def explain(self, request: RepairRequest, factory: "Factory",
+                technician: "Technician | None" = None) -> dict[str, float]: ...
 
 
 class FIFOPolicy:
@@ -42,10 +47,12 @@ class FIFOPolicy:
 
     name = "FIFO"
 
-    def select(self, pending: list[RepairRequest], factory: "Factory") -> RepairRequest:
+    def select(self, pending: list[RepairRequest], factory: "Factory",
+               technician: "Technician | None" = None) -> RepairRequest:
         return min(pending, key=lambda r: r.seq)
 
-    def explain(self, request: RepairRequest, factory: "Factory") -> dict[str, float]:
+    def explain(self, request: RepairRequest, factory: "Factory",
+                technician: "Technician | None" = None) -> dict[str, float]:
         return {"queue_position": float(request.seq)}
 
 
@@ -66,15 +73,19 @@ class CriticalityPolicy:
 
     Dividing by expected repair time is the WSPT rule (weighted shortest
     processing time), which minimises weighted waiting cost on a single server.
+    With a realistic crew the technician's walking time is part of the
+    processing time, so a nearby job of equal value is preferred.
     """
 
     name = "Kritiklik"
 
-    def select(self, pending: list[RepairRequest], factory: "Factory") -> RepairRequest:
+    def select(self, pending: list[RepairRequest], factory: "Factory",
+               technician: "Technician | None" = None) -> RepairRequest:
         # highest score wins; earlier request wins ties
-        return max(pending, key=lambda r: (self.explain(r, factory)["score"], -r.seq))
+        return max(pending, key=lambda r: (self.explain(r, factory, technician)["score"], -r.seq))
 
-    def explain(self, request: RepairRequest, factory: "Factory") -> dict[str, float]:
+    def explain(self, request: RepairRequest, factory: "Factory",
+                technician: "Technician | None" = None) -> dict[str, float]:
         cfg = factory.config.criticality
         machine = request.machine
         st = machine.station
@@ -89,7 +100,8 @@ class CriticalityPolicy:
         spread_risk = max(starve_risk, block_risk)
         urgency = cfg.urgency_floor + (1.0 - cfg.urgency_floor) * spread_risk
 
-        score = st.downtime_cost_per_hour * impact * urgency / st.mttr_hours
+        travel_h = factory.crew.travel_time(technician, machine) / 60.0 if technician is not None else 0.0
+        score = st.downtime_cost_per_hour * impact * urgency / (st.mttr_hours + travel_h)
         return {
             "score": score,
             "impact": impact,
@@ -98,6 +110,7 @@ class CriticalityPolicy:
             "block_risk": block_risk,
             "cost_per_hour": st.downtime_cost_per_hour,
             "expected_repair_h": st.mttr_hours,
+            "travel_h": travel_h,
         }
 
 

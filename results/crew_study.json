@@ -1,0 +1,119 @@
+{
+  "config": "configs/textile.yaml",
+  "config_sha256": "a4fa2c12dacb6a1583bc202297da6b8847081670345fba26909d9f44801c7932",
+  "scenario": "Tekstil – Pamuklu Dokuma Hattı",
+  "horizon_days": 30,
+  "replications": 30,
+  "base_seed": 0,
+  "maintenance_strategy": "reactive",
+  "ideal_technicians": 2,
+  "shifts": [
+    {
+      "name": "Gündüz",
+      "start_hour": 6,
+      "hours": 8.0,
+      "technicians": [
+        "mech",
+        "elec"
+      ]
+    },
+    {
+      "name": "Akşam",
+      "start_hour": 14,
+      "hours": 8.0,
+      "technicians": [
+        "mech",
+        "elec"
+      ]
+    },
+    {
+      "name": "Gece",
+      "start_hour": 22,
+      "hours": 8.0,
+      "technicians": [
+        "mech"
+      ]
+    }
+  ],
+  "train_order": [
+    {
+      "shift": "Gece",
+      "index": 0,
+      "skill": "mech"
+    },
+    {
+      "shift": "Gündüz",
+      "index": 1,
+      "skill": "elec"
+    },
+    {
+      "shift": "Akşam",
+      "index": 1,
+      "skill": "elec"
+    },
+    {
+      "shift": "Akşam",
+      "index": 0,
+      "skill": "mech"
+    },
+    {
+      "shift": "Gündüz",
+      "index": 0,
+      "skill": "mech"
+    }
+  ],
+  "greedy_log": [
+    {
+      "step": 1,
+      "tried": {
+        "Akşam#0": 15317831,
+        "Akşam#1": 15300464,
+        "Gece#0": 14833912,
+        "Gündüz#0": 15392116,
+        "Gündüz#1": 15255223
+      },
+      "chosen": "Gece#0"
+    },
+    {
+      "step": 2,
+      "tried": {
+        "Akşam#0": 14815830,
+        "Akşam#1": 14344215,
+        "Gündüz#0": 14900719,
+        "Gündüz#1": 14326688
+      },
+      "chosen": "Gündüz#1"
+    },
+    {
+      "step": 3,
+      "tried": {
+        "Akşam#0": 14126934,
+        "Akşam#1": 14060330,
+        "Gündüz#0": 14163079
+      },
+      "chosen": "Akşam#1"
+    },
+    {
+      "step": 4,
+      "tried": {
+        "Akşam#0": 13758308,
+        "Gündüz#0": 13798829
+      },
+      "chosen": "Akşam#0"
+    },
+    {
+      "step": 5,
+      "tried": {
+        "Gündüz#0": 13595522
+      },
+      "chosen": "Gündüz#0"
+    }
+  ],
+  "hire": {
+    "shift": "Gece",
+    "skill": "elec"
+  },
+  "technician_hourly_cost": 450,
+  "overtime_premium": 0.5,
+  "generated": "2026-12-23"
+}

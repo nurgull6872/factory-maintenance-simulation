@@ -134,6 +134,52 @@ stated estimate (50%) rather than a borrowed ratio. [NIST AMS 100-34](https://nv
 reports 52.7% less unplanned downtime in plants leaning on predictive/preventive maintenance, which is the same direction
 and order of magnitude as the simulation.
 
+### Realistic crew: shifts, skills, walking, and cross-training vs hiring
+
+The headline results use an idealised crew: 2 generalists on duty 24/7 who reach any machine instantly.
+A real crew works shifts with a thin night shift, a mechanic cannot fix an electrical fault, and
+technicians walk to the machine ([`scripts/crew_study.py`](scripts/crew_study.py), 30 paired replications,
+criticality dispatching, reactive maintenance). The realistic crew: day 06–14 and evening 14–22 each have a
+mechanic and an electrician, the night shift 22–06 has one mechanic. Each station has a share of electrical
+failures (25–50%, higher on electronics-heavy winding and air-jet looms); stations sit 0–420 m apart.
+
+| Crew model, step by step | Output (lots) | Change |
+|---|---:|---:|
+| Idealised: 2 generalists 24/7, no walking | 3,797 | |
+| + shifts and walking (still 2 per shift) | 3,811 | +14 |
+| + a single technician at night | 3,743 | −68 |
+| + mechanical / electrical skills (realistic) | 3,531 | **−212** |
+
+- **Shifts and walking alone cost nothing**: at shift change the outgoing technician finishes the job in
+  overtime (~166 h/month) while the incoming one starts the next, which offsets the walking time.
+- **Skills are the expensive part.** An electrical failure at night waits for the day electrician:
+  electrical failures wait 3.7 h on average, mechanical ones 1.6 h.
+- **Who to cross-train is not obvious, so the simulation picks it greedily**: at each step every untrained
+  technician is tried and the one that lowers total cost most is trained. The order is: night mechanic,
+  day electrician, evening electrician, evening mechanic, day mechanic. Once the night mechanic can do
+  electrical work, mechanical jobs pile up instead, so teaching electricians mechanics beats teaching
+  mechanics electrics.
+
+Monthly cost includes the crew payroll (an idle technician is still paid): 450 TRY/h fully loaded,
+overtime at +50% (Turkish Labour Law art. 41). Cross-training is assumed to cost 75,000 TRY per person
+once plus a 10% wage premium (estimates, adjustable in the dashboard).
+
+| Option | Output (lots) | Monthly cost (TRY) | Saving / month | One-off | First-year net |
+|---|---:|---:|---:|---:|---:|
+| Current crew | 3,531 | 15.70 M | | | |
+| Cross-train 1 (night mechanic) | 3,648 | 15.04 M | 0.66 M | 75 k | 7.8 M |
+| Cross-train 3 | 3,701 | 14.29 M | 1.41 M | 225 k | 16.7 M |
+| Cross-train all 5 | 3,743 | 13.84 M | 1.86 M | 375 k | **21.9 M** |
+| Hire a night electrician (+108 k/month payroll) | 3,706 | 14.29 M | 1.41 M | | 16.9 M |
+
+- **Training three people matches one new hire; training four or five beats it.**
+- **Prioritization matters more with a realistic crew:** the criticality rule's gain over FIFO doubles,
+  from +50 to **+100 lots** (95% CI +75 … +125, better in 97% of replications).
+
+The dashboard has a toggle that switches every tab to the realistic crew.
+
+![Crew and cross-training](docs/img/crew.png)
+
 ### How it works
 
 **Model** ([`src/factorysim/model.py`](src/factorysim/model.py))
@@ -164,7 +210,8 @@ score = downtime_cost_per_hour × line_impact × urgency / expected_repair_hours
 uv sync                                                   # Python 3.12 + dependencies
 uv run streamlit run app/streamlit_app.py                 # interactive dashboard
 uv run python scripts/run_experiment.py configs/textile.yaml --reps 30   # reproduce the tables above
-uv run python scripts/maintenance_study.py configs/textile.yaml --reps 30 # maintenance strategy study
+uv run python scripts/maintenance_study.py configs/textile.yaml --reps 30 # maintenance strategy + sensor study
+uv run python scripts/crew_study.py configs/textile.yaml --reps 30        # realistic crew and cross-training
 uv run pytest                                             # tests
 
 # calibration notebook
@@ -198,7 +245,7 @@ notebooks/        calibration analysis (renders on GitHub)
 app/              Streamlit dashboard and Plotly charts
 configs/          factory scenarios (YAML)
 scripts/          experiment runners, data download
-results/          precomputed maintenance study read by the dashboard
+results/          precomputed maintenance, sensor and crew studies read by the dashboard
 tests/            pytest suite
 ```
 
@@ -210,7 +257,8 @@ tests/            pytest suite
 - [x] Preventive (time-based) and predictive (sensor-based) maintenance, with interval and sensor-quality sweeps.
 - [x] Repair and PM parts cost, sensor capex and opex; payback, price × quality sensitivity, station ranking.
 - [ ] One-off project costs (integration, training, data platform) and the sensor's learning period are not modelled.
-- [ ] No travel time or skill differences between technicians.
+- [x] Realistic crew: shifts, mechanical/electrical skills, walking time; cross-training vs hiring.
+- [ ] No speed differences between technicians of the same skill; a half-done job is not handed over at shift change.
 - [ ] Second scenario (e.g. automotive assembly) to show the engine is sector-agnostic.
 
 ---
@@ -316,6 +364,48 @@ bağlantılar (Amazon Monitron, Phase IV, Advantech/RS, Tractian, ifm, NIST AMS 
 işin 3–5 katına mal olur" oranının izlenebilir bir birincil kaynağı bulunamadı; bu yüzden planlı bakım parça payı
 (%50) ödünç bir oran değil, açıkça belirtilmiş bir tahmindir.
 
+### Gerçekçi ekip: vardiya, uzmanlık, yürüme; çapraz eğitim mi, işe alım mı?
+
+Temel sonuçlar ideal bir ekiple hesaplandı: 7/24 görevde, her işi yapan ve makineye anında ulaşan 2 kişi.
+Gerçekte vardiyalar var, gece kadrosu az, mekanikçi elektrik arızasına bakamıyor ve teknisyen makineye
+yürüyor ([`scripts/crew_study.py`](scripts/crew_study.py), 30 eşleştirilmiş tekrar, kritiklik kuralı,
+reaktif bakım). Gerçekçi ekip: gündüz 06–14 ve akşam 14–22 vardiyalarında birer mekanikçi ve elektrikçi,
+gece 22–06'da tek mekanikçi. Elektrik arızası payı istasyona göre %25–50; istasyonlar 0–420 m arasında.
+
+| Ekip modeli, adım adım | Üretim (parti) | Fark |
+|---|---:|---:|
+| İdeal: 7/24 2 kişi, her işi yapar, yürüme yok | 3.797 | |
+| + vardiya ve yürüme (vardiya başına yine 2 kişi) | 3.811 | +14 |
+| + gece tek kişi | 3.743 | −68 |
+| + mekanik/elektrik uzmanlığı (gerçekçi) | 3.531 | **−212** |
+
+- **Vardiya ve yürüme tek başına kayıp yaratmıyor:** vardiya değişiminde çıkan teknisyen işini fazla mesaiyle
+  bitirirken (ayda ~166 saat) gelen teknisyen yeni işe başlıyor; bu, yürüme süresini telafi ediyor.
+- **Pahalı olan uzmanlık:** gece gelen elektrik arızası sabah elektrikçisini bekliyor. Elektrik arızaları
+  ortalama 3,7 saat, mekanik arızalar 1,6 saat bekliyor.
+- **Kimin eğitileceği açık değil, sırayı simülasyon seçiyor:** her adımda tüm adaylar deneniyor, maliyeti en
+  çok düşüren eğitiliyor. Sıra: gece mekanikçisi, gündüz elektrikçisi, akşam elektrikçisi, akşam mekanikçisi,
+  gündüz mekanikçisi. Gece mekanikçisi elektrik işine de bakınca bu kez mekanik işler birikiyor; bu yüzden
+  elektrikçilere mekanik öğretmek, mekanikçilere elektrik öğretmekten değerli.
+
+Aylık maliyete ekibin bordrosu dahil (boştaki teknisyen de ücret alır): saat başı 450 TRY tam maliyet,
+fazla mesai %50 zamlı (İş Kanunu md. 41). Çapraz eğitim kişi başı bir kerelik 75.000 TRY ve %10 ücret farkı
+olarak varsayıldı (tahmin; panodan değiştirilebilir).
+
+| Seçenek | Üretim (parti) | Aylık maliyet (TRY) | Aylık tasarruf | Tek seferlik | İlk yıl net |
+|---|---:|---:|---:|---:|---:|
+| Mevcut ekip | 3.531 | 15,70 M | | | |
+| 1 kişi eğit (gece mekanikçisi) | 3.648 | 15,04 M | 0,66 M | 75 bin | 7,8 M |
+| 3 kişi eğit | 3.701 | 14,29 M | 1,41 M | 225 bin | 16,7 M |
+| 5 kişinin hepsini eğit | 3.743 | 13,84 M | 1,86 M | 375 bin | **21,9 M** |
+| Gece elektrikçi işe al (ayda +108 bin bordro) | 3.706 | 14,29 M | 1,41 M | | 16,9 M |
+
+- **3 kişiyi eğitmek bir işe alıma denk; 4 ya da 5 kişiyi eğitmek işe alımı geçiyor.**
+- **Gerçekçi ekipte önceliklendirme daha değerli:** kritiklik kuralının FIFO'ya göre kazancı +50'den
+  **+100 partiye** çıkıyor (%95 GA +75 … +125, tekrarların %97'sinde daha iyi).
+
+Panodaki anahtarla tüm sekmeler gerçekçi ekiple çalışabiliyor.
+
 ### Kritiklik skoru
 
 ```
@@ -336,6 +426,8 @@ skor = duruş_maliyeti/saat × hat_etkisi × aciliyet / beklenen_tamir_saati
 uv sync
 uv run streamlit run app/streamlit_app.py
 uv run python scripts/run_experiment.py configs/textile.yaml --reps 30
+uv run python scripts/maintenance_study.py configs/textile.yaml --reps 30
+uv run python scripts/crew_study.py configs/textile.yaml --reps 30
 uv run pytest
 ```
 
@@ -348,5 +440,6 @@ uv run pytest
 - [x] Tamir ve planlı bakım parçası, sensör yatırımı ve işletme gideri; amorti, fiyat × kalite duyarlılığı,
       istasyon sıralaması.
 - [ ] Tek seferlik proje giderleri (entegrasyon, eğitim, veri altyapısı) ve sensörün öğrenme süresi modellenmedi.
-- [ ] Teknisyenler arasında yol süresi ve yetkinlik farkı yok.
+- [x] Gerçekçi ekip: vardiya, mekanik/elektrik uzmanlığı, yürüme süresi; çapraz eğitim ile işe alım karşılaştırması.
+- [ ] Aynı uzmanlıktaki teknisyenler arasında hız farkı yok; vardiya devrinde yarım iş devredilmiyor.
 - [ ] Motorun sektörden bağımsız olduğunu göstermek için ikinci bir senaryo (ör. otomotiv montaj).

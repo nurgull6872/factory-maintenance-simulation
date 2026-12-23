@@ -143,8 +143,9 @@ def machine_states(machines: pd.DataFrame, station_order: list[str]) -> go.Figur
 
 
 # ---- single run -------------------------------------------------------------------
-def repair_gantt(repairs: pd.DataFrame, station_order: list[str], technicians: int,
+def repair_gantt(repairs: pd.DataFrame, station_order: list[str], technicians: list[str],
                  pms: pd.DataFrame | None = None) -> go.Figure:
+    """Technician rows (labels in crew order); bars are repairs (solid) and PMs (hatched)."""
     colors = station_colors(station_order)
     fig = go.Figure()
     repaired = set(repairs["station"]) if len(repairs) else set()
@@ -154,7 +155,7 @@ def repair_gantt(repairs: pd.DataFrame, station_order: list[str], technicians: i
             if sub.empty:
                 continue
             fig.add_trace(go.Bar(
-                y=[f"Teknisyen {t + 1}" for t in sub["technician"]],
+                y=sub["technician_label"],
                 x=sub["pm_h"], base=sub["start_h"], orientation="h", name=st_name, legendgroup=st_name,
                 showlegend=st_name not in repaired,   # every station shown once in the legend
                 legendrank=station_order.index(st_name),
@@ -169,7 +170,7 @@ def repair_gantt(repairs: pd.DataFrame, station_order: list[str], technicians: i
         if sub.empty:
             continue
         fig.add_trace(go.Bar(
-            y=[f"Teknisyen {t + 1}" for t in sub["technician"]],
+            y=sub["technician_label"],
             x=sub["repair_h"], base=sub["start_h"], orientation="h", name=st_name, legendgroup=st_name,
             legendrank=station_order.index(st_name),
             marker=dict(color=colors[st_name], line=dict(color=SURFACE, width=1)),
@@ -182,11 +183,11 @@ def repair_gantt(repairs: pd.DataFrame, station_order: list[str], technicians: i
     fig.update_layout(barmode="overlay", bargap=0.4, barcornerradius=2)
     fig.update_xaxes(title="Simülasyon saati", showgrid=True, gridcolor=GRID)
     fig.update_yaxes(categoryorder="array",
-                     categoryarray=[f"Teknisyen {t + 1}" for t in reversed(range(technicians))], showgrid=False)
+                     categoryarray=list(reversed(technicians)), showgrid=False)
     title = "Bakım ekibinin iş planı (Gantt)"
     if pms is not None and not pms.empty:
         title += " · dolu: arıza tamiri, taralı: planlı bakım"
-    return _base(fig, title, height=140 + 50 * technicians)
+    return _base(fig, title, height=140 + 45 * len(technicians))
 
 
 def cumulative_gap(outputs: dict[str, pd.DataFrame], treatment: str, baseline: str, unit: str) -> go.Figure:
@@ -394,3 +395,69 @@ def deployment_curve(cum: pd.DataFrame, station_names: dict[str, str], currency:
     fig.update_yaxes(title=f"Aylık tasarruf ({currency})", range=[0, 1.15 * max(max(ys), 1)])
     fig.update_xaxes(range=[-0.03 * max(xs), 1.08 * max(xs)])
     return _base(fig, "Sırayla sensör eklendikçe: azalan getiri", height=340)
+
+
+# ---- crew ----------------------------------------------------------------------
+SKILL_COLORS = {"mech": SERIES[1], "elec": SERIES[0]}
+SKILL_NAMES = {"mech": "Mekanik arıza", "elec": "Elektrik arızası"}
+
+
+def realism_steps(rows: list[dict], unit: str) -> go.Figure:
+    """Output as the crew model gets more realistic, one bar per step (top = idealised)."""
+    names = [r["name"] for r in rows][::-1]
+    vals = [r["mean"] for r in rows][::-1]
+    errs = [r["ci95"] for r in rows][::-1]
+    deltas = [""] + [f"{r['mean'] - rows[i]['mean']:+,.0f}".replace(",", ".") for i, r in enumerate(rows[1:])]
+    deltas = deltas[::-1]
+    lo = min(vals) - 3 * max(errs) - 60
+    fig = go.Figure(go.Bar(
+        x=[v - lo for v in vals], base=lo, y=names, orientation="h",
+        marker_color=[SERIES[0]] + [NEUTRAL] * (len(rows) - 1),   # highlight the realistic crew (bottom)
+        error_x=dict(type="data", array=errs, color=INK_2, thickness=1.2, width=3),
+        hoverinfo="skip",
+    ))
+    # labels sit past the error bar so the whisker never crosses the digits
+    for name, v, e, d in zip(names, vals, errs, deltas):
+        fig.add_annotation(x=v + e, y=name, text=f"{v:,.0f}  {d}".replace(",", "."), showarrow=False,
+                           xanchor="left", xshift=8, font=dict(color=INK_2, size=12))
+    fig.update_xaxes(title=f"Üretim ({unit}, 30 gün)", showgrid=True, gridcolor=GRID,
+                     range=[lo, max(vals) + 2 * max(errs) + 0.25 * (max(vals) - lo)])
+    fig.update_yaxes(gridcolor=SURFACE)
+    return _base(fig, "Gerçekçiliğin bedeli: ekip modeli adım adım", height=320)
+
+
+def cross_training_curve(points: pd.DataFrame, metric: str, label: str, hire: float, base_name: str) -> go.Figure:
+    """Metric vs number of cross-trained technicians (greedy order), with the hire option as a line."""
+    p = points.sort_values("trained")
+    fig = go.Figure(go.Scatter(
+        x=p["trained"], y=p["mean"], mode="lines+markers+text", text=p["who"], textposition="top right",
+        textfont=dict(color=INK_2, size=11), cliponaxis=False,
+        line=dict(color=SERIES[0], width=2), marker=dict(size=8, line=dict(color=SURFACE, width=2)),
+        error_y=dict(type="data", array=p["ci95"], color=SERIES[0], thickness=1.2, width=3),
+        hovertemplate=f"%{{x}} kişi eğitildi (+%{{text}})<br>{label}: %{{y:,.0f}}<extra></extra>", showlegend=False,
+    ))
+    _ref_line(fig, hire, "1 kişi işe alım (gece elektrikçi)")
+    fig.update_xaxes(title=f"Çapraz eğitilen teknisyen sayısı (0 = {base_name})", dtick=1, showgrid=True,
+                     gridcolor=GRID, range=[-0.3, p["trained"].max() + 0.8])
+    fig.update_yaxes(title=label)
+    span = p["mean"].max() - p["mean"].min()
+    fig.update_yaxes(range=[min(p["mean"].min(), hire) - 0.15 * span, max(p["mean"].max(), hire) + 0.2 * span])
+    return _base(fig, "Çapraz eğitim mi, yeni teknisyen mi?")
+
+
+def skill_waits(rows: list[dict]) -> go.Figure:
+    """Mean technician wait by failure type for a few crew options."""
+    names = [r["name"] for r in rows]
+    fig = go.Figure()
+    for skill in ("elec", "mech"):
+        fig.add_trace(go.Bar(
+            x=names, y=[r[skill] for r in rows], name=SKILL_NAMES[skill], marker_color=SKILL_COLORS[skill],
+            text=[f"{r[skill]:.1f} sa".replace(".", ",") for r in rows], textposition="outside",
+            textfont=dict(color=INK_2), cliponaxis=False,
+            hovertemplate="%{x}<br>" + SKILL_NAMES[skill] + ": %{y:.2f} sa bekleme<extra></extra>",
+        ))
+    fig.update_layout(barmode="group", bargap=0.35, bargroupgap=0.08)
+    fig.update_yaxes(title="Ortalama teknisyen bekleme (saat)", rangemode="tozero")
+    fig = _base(fig, "Arıza tipine göre bekleme: darboğaz kayıyor")
+    fig.update_layout(legend=dict(orientation="h", yanchor="top", y=-0.15, xanchor="left", x=0))
+    return fig

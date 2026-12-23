@@ -18,7 +18,9 @@ import json  # noqa: E402
 import charts  # noqa: E402
 from factorysim import FactoryConfig, config_from_dict, run_simulation  # noqa: E402
 from factorysim.config import STRATEGIES  # noqa: E402
-from factorysim.economics import Prices, deployment_table, investment_case, payback_grid, recost  # noqa: E402
+from factorysim.economics import (  # noqa: E402
+    Prices, crew_costs, deployment_table, investment_case, payback_grid, recost,
+)
 from factorysim.experiments import (  # noqa: E402
     paired_difference, run_replications, run_variants, summarize, sweep_technicians,
 )
@@ -32,6 +34,7 @@ st.set_page_config(page_title="Fabrika Bakım Simülasyonu", page_icon="🏭", l
 MAINT_KEYS = ("strategy", "pm_interval_factor", "health_threshold", "prediction_error", "pm_duration_factor")
 STUDY = ROOT / "results" / "maintenance_study"
 DEPLOYMENT = ROOT / "results" / "sensor_deployment.csv"
+CREW_STUDY = ROOT / "results" / "crew_study"
 
 
 # ---- data access (cached) -------------------------------------------------------------
@@ -68,6 +71,14 @@ def load_study() -> tuple[pd.DataFrame, dict] | None:
     if not STUDY.with_suffix(".csv").exists():
         return None
     return pd.read_csv(STUDY.with_suffix(".csv")), json.loads(STUDY.with_suffix(".json").read_text(encoding="utf-8"))
+
+
+@st.cache_data(show_spinner=False)
+def load_crew_study() -> tuple[pd.DataFrame, dict] | None:
+    if not CREW_STUDY.with_suffix(".csv").exists():
+        return None
+    return (pd.read_csv(CREW_STUDY.with_suffix(".csv")),
+            json.loads(CREW_STUDY.with_suffix(".json").read_text(encoding="utf-8")))
 
 
 @st.cache_data(show_spinner=False)
@@ -118,10 +129,20 @@ scenario_names = {k: yaml.safe_load(v).get("name", k) for k, v in scenario_texts
 with st.sidebar:
     st.header("Senaryo")
     key = st.selectbox("Fabrika", list(scenario_texts), format_func=lambda k: scenario_names[k])
-    yaml_text = scenario_texts[key]
+    ideal_yaml_text = yaml_text = scenario_texts[key]
     base_cfg = config_from_dict(yaml.safe_load(yaml_text))
+    crew_on = False
+    if base_cfg.crew.shifts:
+        crew_on = st.toggle("Gerçekçi bakım ekibi", value=base_cfg.crew.enabled,
+                            help="Açıkken: 3 vardiya (gece tek kişi), mekanik/elektrik uzmanlığı ve makineye "
+                                 "yürüme süresi. Kapalıyken: 7/24 nöbetçi, her işi yapan ve anında ulaşan ekip.")
+        if crew_on != base_cfg.crew.enabled:
+            d = yaml.safe_load(yaml_text)
+            d["crew"]["enabled"] = crew_on
+            yaml_text = yaml.safe_dump(d, allow_unicode=True, sort_keys=False)
 
-    technicians = st.slider("Teknisyen sayısı", 1, 6, base_cfg.technicians)
+    technicians = st.slider("Teknisyen sayısı", 1, 6, base_cfg.technicians, disabled=crew_on,
+                            help="Gerçekçi ekip açıkken kadro vardiya planından gelir." if crew_on else None)
     days = st.slider("Simülasyon süresi (gün)", 7, 90, int(base_cfg.horizon_days), step=1)
     reps = st.slider("Monte Carlo tekrar sayısı", 5, 50, 30, step=5,
                      help="Her kural aynı rastgele arıza senaryolarıyla bu kadar kez çalıştırılır.")
@@ -156,6 +177,11 @@ with st.sidebar:
     maint = (strategy, k, thr, err, pm_dur)
 
 cfg = build_config(yaml_text, technicians, days, maint)
+if cfg.crew.enabled:
+    crew_text = "vardiyalı ekip (" + " / ".join(
+        f"{sh.name.lower()} {len(sh.technicians)}" for sh in cfg.crew.shifts) + " teknisyen)"
+else:
+    crew_text = f"{cfg.technicians} teknisyen"
 unit = cfg.unit_name
 station_names = [s.name for s in cfg.stations]
 
@@ -163,7 +189,7 @@ station_names = [s.name for s in cfg.stations]
 st.title("🏭 Fabrika Bakım Önceliklendirme Simülasyonu")
 st.markdown(
     f"**{cfg.name}**: {len(cfg.stations)} istasyon, {cfg.total_machines} makine, "
-    f"**{cfg.technicians} teknisyen**, {days} gün, **{charts.STRATEGY_LABELS[strategy].lower()} bakım**. "
+    f"**{crew_text}**, {days} gün, **{charts.STRATEGY_LABELS[strategy].lower()} bakım**. "
     "Aynı anda birden fazla makine arızalandığında bakım ekibi önce hangisine gitmeli? "
     f"**{BASELINE}** (ilk bozulan önce) ile **{TREATMENT} skoru** (o anki hat etkisine göre) karşılaştırılıyor."
 )
@@ -171,8 +197,8 @@ st.markdown(
 with st.spinner(f"{reps} tekrar × 2 kural simüle ediliyor..."):
     df = cached_replications(yaml_text, technicians, days, reps, int(seed), maint)
 
-tab_results, tab_maint, tab_invest, tab_line, tab_run, tab_whatif, tab_method = st.tabs(
-    ["📊 Sonuçlar", "🛠️ Bakım stratejisi", "💰 Sensör yatırımı", "🏭 Hat yapısı", "🔍 Tek koşu detayı",
+tab_results, tab_maint, tab_invest, tab_crew, tab_line, tab_run, tab_whatif, tab_method = st.tabs(
+    ["📊 Sonuçlar", "🛠️ Bakım stratejisi", "💰 Sensör yatırımı", "🧰 Ekip ve eğitim", "🏭 Hat yapısı", "🔍 Tek koşu detayı",
      "👷 Teknisyen sayısı", "ℹ️ Yöntem"]
 )
 
@@ -482,6 +508,132 @@ with tab_invest:
             st.caption(f"Yatırım {fmt_money(lc['capex'], cur)} ({lc['sensor_machines']:.0f} makine). "
                        f"Karşılaştırma: tüm hatta periyodik bakım. {technicians} teknisyen, {days} gün, {reps} tekrar.")
 
+# ---- crew and cross-training ----------------------------------------------------------------------------
+with tab_crew:
+    st.markdown(
+        "**Gerçek bir bakım ekibi 7/24 her işi yapan iki kişiden oluşmaz.** Vardiyalar var, gece kadrosu az, "
+        "mekanikçi elektrik arızasına bakamıyor ve teknisyen makineye yürümek zorunda. Bu sekme, gerçekçi ekibin "
+        "üretime maliyetini ve bunu kapatmanın iki yolunu karşılaştırıyor: **mevcut teknisyenlere ikinci beceri "
+        "öğretmek** (çapraz eğitim) ya da **yeni teknisyen almak**."
+    )
+    crew_study = load_crew_study()
+    if crew_study is None:
+        st.warning("Hazır analiz bulunamadı. `uv run python scripts/crew_study.py configs/textile.yaml` çalıştırın.")
+    else:
+        cdf, cmeta = crew_study
+        skill_tr = {"mech": "mekanikçi", "elec": "elektrikçi", "both": "çift beceri"}
+        skill_short = {"mech": "M", "elec": "E"}
+        roster = pd.DataFrame([{
+            "Vardiya": f"{sh['name']} ({int(sh['start_hour']):02d}:00–{int((sh['start_hour'] + sh['hours']) % 24):02d}:00)",
+            "Teknisyenler": ", ".join(skill_tr[t] for t in sh["technicians"]),
+        } for sh in cmeta["shifts"]])
+        left, right = st.columns([2, 3])
+        with left:
+            st.markdown("##### Gerçekçi ekip")
+            st.dataframe(roster, hide_index=True, width="stretch")
+            st.caption(
+                f"Bakım stratejisi: {charts.STRATEGY_LABELS[cmeta['maintenance_strategy']].lower()}. "
+                f"{TREATMENT} kuralı, {cmeta['replications']} tekrar, {cmeta['horizon_days']:g} gün. "
+                "Elektrik arızası payı istasyona göre %25–50."
+            )
+        kc = cdf[cdf["policy"] == TREATMENT]
+        cs = summarize(kc, ["throughput", "elec_mean_wait_h", "mech_mean_wait_h", "overtime_h"],
+                       by="variant").set_index("variant")
+        steps = [("İdeal: 7/24 2 kişi, her işi yapar", "ideal"),
+                 ("+ vardiya ve yürüme", "+travel"),
+                 ("+ gece tek kişi", "+night 1"),
+                 ("+ mekanik/elektrik uzmanlığı", "realistic")]
+        with right:
+            st.plotly_chart(charts.realism_steps(
+                [{"name": n, "mean": cs.loc[v, "throughput_mean"], "ci95": cs.loc[v, "throughput_ci95"]}
+                 for n, v in steps], unit), width="stretch")
+        st.caption(
+            "Vardiya ve yürüme tek başına üretimi düşürmüyor: vardiya biterken çıkan teknisyen işini fazla mesaiyle "
+            f"bitirirken gelen teknisyen yeni işe başlıyor (ayda ~{fmt_num(cs.loc['+travel', 'overtime_h_mean'])} saat "
+            "fazla mesai). Asıl kayıp, gece tek kişiye inmek ve özellikle uzmanlık: gece gelen elektrik arızası "
+            "sabah vardiyasını bekliyor."
+        )
+
+        st.markdown("##### Kimi eğitmeli, kaç kişiyi?")
+        c1, c2, c3 = st.columns(3)
+        train_cost = c1.number_input(f"Eğitim maliyeti (kişi başı, {cfg.currency})", 0, 1_000_000, 75_000,
+                                     step=5_000, help="Kurs, belgelendirme ve gözetimli çalışma süresi. Tahmin.")
+        premium = c2.slider("Çift beceri ücret farkı", 0.0, 0.5, 0.10, 0.05, format="%.2f",
+                            help="Eğitilen teknisyenin saat ücretine eklenen pay (0,10 = %10). Tahmin.")
+        rate = c3.number_input(f"Teknisyen saat maliyeti ({cfg.currency})", 0, 5_000,
+                               int(cmeta["technician_hourly_cost"]), step=25,
+                               help="İşverene tam maliyet (brüt ücret + SGK). Yeni teknisyenin bordrosu da buradan.")
+        costed = crew_costs(cdf[cdf["policy"] == TREATMENT], rate, premium, cmeta["overtime_premium"])
+        by = costed.groupby("variant")
+        mean = by[["throughput", "crew_total_cost"]].mean()
+        ci = by[["throughput", "crew_total_cost"]].sem() * 1.96
+
+        order = cmeta["train_order"]
+        who = [""] + [f"{o['shift']} {skill_short[o['skill']]}" for o in order]
+        names = ["realistic"] + [f"train {k}" for k in range(1, len(order))] + ["+night 1"]
+        metric = st.radio("Grafikte", ["crew_total_cost", "throughput"], horizontal=True, key="crew_metric",
+                          format_func={"crew_total_cost": "Aylık toplam maliyet (bordro dahil)",
+                                       "throughput": "Üretim"}.get)
+        pts = pd.DataFrame({"trained": range(len(names)), "who": who,
+                            "mean": [mean.loc[v, metric] for v in names], "ci95": [ci.loc[v, metric] for v in names]})
+        label = {"crew_total_cost": f"Aylık toplam maliyet ({cfg.currency})", "throughput": f"Üretim ({unit})"}[metric]
+        left, right = st.columns([3, 2])
+        left.plotly_chart(charts.cross_training_curve(pts, metric, label, mean.loc["hire", metric], "mevcut ekip"),
+                          width="stretch")
+        right.plotly_chart(charts.skill_waits([
+            {"name": n, "elec": cs.loc[v, "elec_mean_wait_h_mean"], "mech": cs.loc[v, "mech_mean_wait_h_mean"]}
+            for n, v in [("Mevcut", "realistic"), ("Gece eğitildi", "train 1"), ("+2 elektrikçi", "train 3"),
+                         ("Gece işe alım", "hire")]]), width="stretch")
+        st.caption(
+            "Eğitim sırası simülasyonla seçildi: her adımda tüm adaylar denendi, maliyeti en çok düşüren eğitildi. "
+            "Etiketler eğitilen kişiyi gösterir (M = mekanikçiye elektrik, E = elektrikçiye mekanik öğretildi). "
+            "Gece teknisyeni eğitilince elektrik beklemesi düşüyor ama bu kez mekanik işler birikiyor; bu yüzden "
+            "sonraki adımlarda elektrikçilere mekanik öğretmek, mekanikçilere elektrik öğretmekten değerli."
+        )
+
+        base_cost = mean.loc["realistic", "crew_total_cost"]
+        options = [("Mevcut ekip", "realistic", 0)] + [
+            (f"{k} kişi eğit ({', '.join(who[1:k + 1])})", f"train {k}" if k < len(order) else "+night 1", k)
+            for k in (1, 3, len(order))] + [("Gece elektrikçi işe al", "hire", 0)]
+        rows = []
+        for name, v, k in options:
+            saving = base_cost - mean.loc[v, "crew_total_cost"]
+            one_off = k * train_cost
+            rows.append({
+                "Seçenek": name,
+                f"Üretim ({unit})": fmt_num(mean.loc[v, "throughput"]),
+                "Aylık maliyet": fmt_money(mean.loc[v, "crew_total_cost"], cfg.currency),
+                "Aylık tasarruf": "–" if v == "realistic" else fmt_money(saving, cfg.currency),
+                "Tek seferlik": "–" if not one_off else fmt_money(one_off, cfg.currency),
+                "İlk yıl net": "–" if v == "realistic" else fmt_money(12 * saving - one_off, cfg.currency),
+            })
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        def year_net(k: int) -> float:
+            v = f"train {k}" if k < len(order) else "+night 1"
+            return 12 * (base_cost - mean.loc[v, "crew_total_cost"]) - k * train_cost
+
+        hire_net = 12 * (base_cost - mean.loc["hire", "crew_total_cost"])
+        ks = range(1, len(order) + 1)
+        best_k = max(ks, key=year_net)
+        beats = [k for k in ks if year_net(k) > hire_net]
+        hire_pay = rate * cmeta["shifts"][-1]["hours"] * cmeta["horizon_days"]
+        st.info(
+            f"Aylık maliyet bordroyu içerir: işe alım ayda {fmt_money(hire_pay, cfg.currency)} ek maaş, eğitim ise "
+            f"kişi başı ücret farkı ve tek seferlik maliyet demek. Bu fiyatlarla ilk yılda en çok kazandıran seçenek "
+            f"**{best_k} kişiyi eğitmek** ({fmt_money(year_net(best_k), cfg.currency)}; işe alım: "
+            f"{fmt_money(hire_net, cfg.currency)}). "
+            + (f"İlk yıl net kazançta {beats[0]} kişiyi eğitmek bile işe alımı geçiyor." if beats else
+               "Bu fiyatlarla işe alım, eğitimden daha çok kazandırıyor.")
+        )
+
+        g = {v: paired_difference(cdf[cdf["variant"] == v], "throughput", TREATMENT, BASELINE)
+             for v in ("ideal", "realistic")}
+        st.caption(
+            f"Önceliklendirme gerçekçi ekipte daha da değerli: {TREATMENT} kuralının FIFO'ya göre ek üretimi ideal "
+            f"ekipte {signed(g['ideal']['diff_mean'], 0)}, gerçekçi ekipte {signed(g['realistic']['diff_mean'], 0)} "
+            f"parti (%95 GA {signed(g['realistic']['diff_ci_low'], 0)} … {signed(g['realistic']['diff_ci_high'], 0)})."
+        )
+
 # ---- line structure -----------------------------------------------------------------------------------
 with tab_line:
     st.plotly_chart(charts.station_capacity(cfg.stations, cfg.bottleneck_station.id), width="stretch")
@@ -519,17 +671,16 @@ with tab_run:
     shown = rep[(rep["end_h"] >= window[0]) & (rep["start_h"] <= window[1])]
     pm_all = runs[gantt_policy].pms
     pm_shown = pm_all[(pm_all["end_h"] >= window[0]) & (pm_all["start_h"] <= window[1])] if len(pm_all) else pm_all
-    fig = charts.repair_gantt(shown, station_names, technicians, pm_shown)
+    fig = charts.repair_gantt(shown, station_names, runs[gantt_policy].technician_labels, pm_shown)
     fig.update_xaxes(range=list(window))
     st.plotly_chart(fig, width="stretch")
 
     st.subheader("Bakım kayıtları")
-    cols = {"machine": "Makine", "station": "İstasyon", "technician": "Teknisyen", "requested_h": "Arıza (sa)",
+    cols = {"machine": "Makine", "station": "İstasyon", "technician_label": "Teknisyen", "requested_h": "Arıza (sa)",
             "start_h": "Başlangıç (sa)", "wait_h": "Bekleme (sa)", "repair_h": "Tamir (sa)"}
     if gantt_policy == TREATMENT:
         cols |= {"dispatch_score": "Skor", "dispatch_impact": "Hat etkisi", "dispatch_urgency": "Aciliyet"}
     log = shown[list(cols)].rename(columns=cols).copy()
-    log["Teknisyen"] = log["Teknisyen"] + 1
     st.dataframe(log.round(2), hide_index=True, width="stretch")
 
 # ---- what-if ------------------------------------------------------------------------------------------------
@@ -542,7 +693,7 @@ with tab_whatif:
     max_tech = c1.slider("En fazla teknisyen", 2, 6, 4)
     sweep_reps = c2.slider("Tekrar sayısı (her nokta)", 5, 30, 10, step=5)
     if st.button("Analizi çalıştır", type="primary"):
-        st.session_state["sweep_args"] = (yaml_text, days, tuple(range(1, max_tech + 1)), sweep_reps, int(seed), maint)
+        st.session_state["sweep_args"] = (ideal_yaml_text, days, tuple(range(1, max_tech + 1)), sweep_reps, int(seed), maint)
     if "sweep_args" in st.session_state:
         with st.spinner("Teknisyen senaryoları simüle ediliyor..."):
             sweep = cached_sweep(*st.session_state["sweep_args"])
@@ -552,8 +703,9 @@ with tab_whatif:
                           width="stretch")
         right.plotly_chart(charts.sweep_line(summ, "total_cost", f"Toplam maliyet ({cfg.currency})",
                                              POLICY_ORDER), width="stretch")
-        st.caption("Noktalar ortalama, çubuklar %95 güven aralığı. "
-                   "Toplam maliyet = makine duruş maliyeti + teknisyen işçilik maliyeti (yalnızca tamir süresi).")
+        st.caption("Noktalar ortalama, çubuklar %95 güven aralığı. Toplam maliyet = makine duruşu + teknisyen "
+                   "işçiliği (yalnızca iş süresi) + yedek parça. Bu analiz ideal ekiple çalışır"
+                   + ("; vardiya ve uzmanlık etkisi için **🧰 Ekip ve eğitim** sekmesine bakın." if crew_on else "."))
 
 # ---- method ------------------------------------------------------------------------------------------------------
 with tab_method:
@@ -601,10 +753,18 @@ Bir teknisyen boşa çıktığı anda bekleyen her arızalı makine için yenide
   periyodik bakıma göre ölçülür; reaktif bakıma göre ölçülse sensör, periyodik bakımın da sağlayabileceği
   kazancı kendine yazmış olurdu.
 
+### Bakım ekibi
+- **İdeal ekip** (varsayılan): belirtilen sayıda teknisyen 7/24 görevde, her arızayı tamir edebiliyor ve makineye anında ulaşıyor.
+- **Gerçekçi ekip:** 8 saatlik 3 vardiya, her teknisyen mekanikçi, elektrikçi ya da çift becerili. Her arıza, istasyona
+  özgü bir olasılıkla elektrik arızasıdır. Teknisyen atölyeden ya da son işinden makineye yürür; kritiklik skorunda
+  beklenen süre = yol + tamir. Vardiya biterken süren iş fazla mesaiyle bitirilir (%50 zamlı, İş Kanunu md. 41).
+- Ekip karşılaştırmalarında maliyet bordroyla hesaplanır: boşta geçen vardiya saati de ödenir.
+
 ### Sınırlamalar
 - MTBF seviyeleri, tamir süreleri ve maliyetler tekstile özgü mühendislik tahminleridir. Veriden yalnızca ömür
   dağılımının *şekli* aktarıldı.
 - Sensör ve parça fiyatları piyasa araştırması ve tahmindir (Aralık 2026). Kurulum projesi, eğitim ve
   veri altyapısı gibi tek seferlik proje giderleri ile sensörün öğrenme süresi modele dahil değildir.
-- Teknisyenler arasında yol süresi ve yetkinlik farkı yok.
+- Gerçekçi ekipte teknisyen yalnızca kendi uzmanlığındaki arızayı tamir eder; yetkinlik içinde hız farkı yok.
+  Planlı bakımı her teknisyen yapabilir. Vardiya devrinde yarım iş devredilmez, çıkan teknisyen bitirir.
 """)

@@ -9,6 +9,11 @@ a Weibull-distributed amount of *operating* time (they do not age while starved
 or blocked). A failed machine joins the repair queue; free technicians pick the
 next job using the dispatching policy.
 
+The crew is idealised by default (generalists on duty around the clock who reach
+any machine instantly). With `crew.enabled`, technicians work daily shifts, only
+take failures their skill covers (mechanical / electrical), and walk to the
+machine. A job still running at the end of a shift is finished as overtime.
+
 Planned maintenance (PM), when the strategy asks for it, is requested while the
 machine keeps running. Technicians do PM only when no repair is waiting. When a
 technician starts a PM the machine is interrupted, stops for the PM, and comes
@@ -24,7 +29,7 @@ from dataclasses import dataclass
 import numpy as np
 import simpy
 
-from .config import FactoryConfig, StationConfig
+from .config import SKILL_LABELS, FactoryConfig, StationConfig
 from .distributions import sample_lognormal, sample_weibull
 from .policies import Policy, RepairRequest
 
@@ -44,6 +49,37 @@ class PMRequest:
     started_at: float | None = None
     finished_at: float | None = None
     technician: int | None = None
+    dispatched_at: float | None = None
+
+
+class Technician:
+    """One technician: skills, shift window and current position on the floor."""
+
+    def __init__(self, index: int, label: str, skills: frozenset[str], start_hour: float | None,
+                 hours: float, position: float | None):
+        self.index = index
+        self.label = label
+        self.skills = skills
+        self.start_hour = start_hour        # None = on duty around the clock
+        self.hours = hours
+        self.home = position                # None = no walking (idealised crew)
+        self.position = position
+
+    def can_do(self, skill: str) -> bool:
+        return skill in self.skills
+
+    def _phase_min(self, now: float) -> float:
+        return (now - self.start_hour * MIN_PER_HOUR) % (24 * MIN_PER_HOUR)
+
+    def minutes_to_shift_end(self, now: float) -> float:
+        """Minutes left in the current shift; 0 when off duty, inf for a 24/7 technician."""
+        if self.start_hour is None:
+            return math.inf
+        left = self.hours * MIN_PER_HOUR - self._phase_min(now)
+        return left if left > 1e-6 else 0.0
+
+    def minutes_to_shift_start(self, now: float) -> float:
+        return 24 * MIN_PER_HOUR - self._phase_min(now)
 
 
 class Machine:
@@ -55,7 +91,8 @@ class Machine:
         self.id = f"{self.station.id}-{number + 1}"
         # Independent streams keep runs with different policies and strategies
         # comparable (common random numbers). Order matters: new streams go last.
-        self._fail_rng, self._repair_rng, self._proc_rng, self._sensor_rng, self._pm_rng = rng.spawn(5)
+        (self._fail_rng, self._repair_rng, self._proc_rng, self._sensor_rng, self._pm_rng,
+         self._kind_rng) = rng.spawn(6)
 
         self.state = "starved"
         self._state_since = 0.0
@@ -175,7 +212,8 @@ class Machine:
         self.set_state("waiting_repair")
         if self.pm_request is not None:          # too late: the repair renews the machine anyway
             self.factory.crew.cancel_pm(self.pm_request)
-        req = self.factory.crew.submit(self, self._sample_repair())
+        kind = "elec" if self._kind_rng.random() < self.station.electrical_share else "mech"
+        req = self.factory.crew.submit(self, self._sample_repair(), kind)
         yield req.done
         self._new_life()
 
@@ -183,31 +221,63 @@ class Machine:
 class RepairCrew:
     """Technicians share one job pool: repairs first (by policy), planned maintenance when idle."""
 
-    def __init__(self, factory: "Factory", size: int, policy: Policy):
+    def __init__(self, factory: "Factory", policy: Policy):
         self.factory = factory
         self.env = factory.env
         self.policy = policy
+        cfg = factory.config
+        self.walk_speed = cfg.crew.walk_speed_m_per_min
+        self.technicians = self._build_technicians(cfg)
         self.pending: list[RepairRequest] = []
         self.pending_pm: list[PMRequest] = []
         self.completed: list[RepairRequest] = []
         self.completed_pm: list[PMRequest] = []
-        self.busy_minutes = [0.0] * size
+        n = len(self.technicians)
+        self.busy_minutes = [0.0] * n        # travel + work
+        self.travel_minutes = [0.0] * n
+        self.overtime_minutes = [0.0] * n
         self._seq = 0
         self._wakeup = self.env.event()
-        for tech in range(size):
+        for tech in self.technicians:
             self.env.process(self._technician(tech))
+
+    @staticmethod
+    def _build_technicians(cfg: FactoryConfig) -> list[Technician]:
+        both = frozenset({"mech", "elec"})
+        if not cfg.crew.enabled:
+            return [Technician(i, f"Teknisyen {i + 1}", both, None, 24.0, None) for i in range(cfg.technicians)]
+        techs = []
+        for shift in cfg.crew.shifts:
+            for j, skill in enumerate(shift.technicians):
+                skills = both if skill == "both" else frozenset({skill})
+                label = f"{shift.name} {j + 1} · {SKILL_LABELS[skill]}"
+                techs.append(Technician(len(techs), label, skills, shift.start_hour, shift.hours,
+                                        cfg.crew.workshop_position_m))
+        return techs
+
+    @property
+    def duty_minutes(self) -> float:
+        """Paid on-duty minutes over the horizon (without overtime)."""
+        horizon = self.factory.config.horizon_min
+        return sum(horizon if t.start_hour is None else horizon * t.hours / 24 for t in self.technicians)
+
+    def travel_time(self, tech: Technician, machine: Machine) -> float:
+        if tech.position is None:
+            return 0.0
+        return abs(tech.position - machine.station.position_m) / self.walk_speed
 
     def _notify(self) -> None:
         if not self._wakeup.triggered:
             self._wakeup.succeed()
 
-    def submit(self, machine: Machine, repair_minutes: float) -> RepairRequest:
+    def submit(self, machine: Machine, repair_minutes: float, kind: str = "mech") -> RepairRequest:
         req = RepairRequest(
             machine=machine,
             requested_at=self.env.now,
             repair_minutes=repair_minutes,
             done=self.env.event(),
             seq=self._seq,
+            skill=kind,
         )
         self._seq += 1
         self.pending.append(req)
@@ -224,39 +294,72 @@ class RepairCrew:
         if req in self.pending_pm:
             self.pending_pm.remove(req)
 
-    def _technician(self, tech: int):
-        while True:
-            while not self.pending and not self.pending_pm:
-                if self._wakeup.triggered:
-                    self._wakeup = self.env.event()
-                yield self._wakeup
+    def _work(self, tech: Technician, travel: float, minutes: float, shift_left: float):
+        """Walk, then work; time past the end of the shift counts as overtime."""
+        yield self.env.timeout(minutes)
+        total = travel + minutes               # booked when the job is done, like completed repairs
+        self.busy_minutes[tech.index] += total
+        self.travel_minutes[tech.index] += travel
+        if shift_left != math.inf:
+            self.overtime_minutes[tech.index] += max(0.0, total - shift_left)
 
-            if self.pending:
-                req = self.policy.select(self.pending, self.factory)
-                req.score_at_dispatch = self.policy.explain(req, self.factory)
+    def _technician(self, tech: Technician):
+        while True:
+            shift_left = tech.minutes_to_shift_end(self.env.now)
+            if shift_left <= 0:                              # off duty until the next shift
+                yield self.env.timeout(tech.minutes_to_shift_start(self.env.now))
+                tech.position = tech.home
+                continue
+
+            eligible = [r for r in self.pending if tech.can_do(r.skill)]
+            if eligible:
+                req = self.policy.select(eligible, self.factory, tech)
+                req.score_at_dispatch = self.policy.explain(req, self.factory, tech)
                 self.pending.remove(req)
-                req.technician = tech
+                req.technician = tech.index
+                req.dispatched_at = self.env.now
+                travel = self.travel_time(tech, req.machine)
+                req.travel_minutes = travel
+                if travel > 0:
+                    yield self.env.timeout(travel)
+                    tech.position = req.machine.station.position_m
                 req.started_at = self.env.now
                 req.machine.set_state("in_repair")
-                yield self.env.timeout(req.repair_minutes)
+                yield from self._work(tech, travel, req.repair_minutes, shift_left)
                 req.finished_at = self.env.now
-                self.busy_minutes[tech] += req.repair_minutes
                 self.completed.append(req)
                 req.done.succeed()
                 continue
 
-            pm = self.pending_pm.pop(0)              # oldest request first
-            machine = pm.machine
-            if machine.is_down or machine.pm_request is not pm:
-                continue                             # machine failed in the meantime
-            pm.technician = tech
-            pm.started_at = self.env.now
-            machine.process.interrupt(pm)
-            yield self.env.timeout(pm.pm_minutes)
-            pm.finished_at = self.env.now
-            self.busy_minutes[tech] += pm.pm_minutes
-            self.completed_pm.append(pm)
-            pm.done.succeed()
+            if self.pending_pm:
+                pm = self.pending_pm.pop(0)                  # oldest request first
+                machine = pm.machine
+                if machine.is_down or machine.pm_request is not pm:
+                    continue                                 # machine failed in the meantime
+                travel = self.travel_time(tech, machine)
+                if travel > 0:
+                    yield self.env.timeout(travel)
+                    tech.position = machine.station.position_m
+                    if machine.is_down or machine.pm_request is not pm:
+                        self.busy_minutes[tech.index] += travel   # wasted walk
+                        self.travel_minutes[tech.index] += travel
+                        continue
+                pm.technician = tech.index
+                pm.started_at = self.env.now
+                machine.process.interrupt(pm)
+                yield from self._work(tech, travel, pm.pm_minutes, shift_left)
+                pm.finished_at = self.env.now
+                self.completed_pm.append(pm)
+                pm.done.succeed()
+                continue
+
+            # nothing this technician can do: wait for a new job or the end of the shift
+            if self._wakeup.triggered:
+                self._wakeup = self.env.event()
+            if shift_left == math.inf:
+                yield self._wakeup
+            else:
+                yield self._wakeup | self.env.timeout(shift_left)
 
 
 @dataclass
@@ -278,7 +381,7 @@ class Factory:
             init = int(round(s.buffer_after * config.initial_buffer_fill))
             self.buffers.append(simpy.Container(self.env, capacity=s.buffer_after, init=init))
 
-        self.crew = RepairCrew(self, config.technicians, policy)
+        self.crew = RepairCrew(self, policy)
 
         root = np.random.default_rng(seed)
         station_rngs = root.spawn(n)

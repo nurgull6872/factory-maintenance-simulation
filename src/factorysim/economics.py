@@ -113,3 +113,19 @@ def payback_grid(study: pd.DataFrame, prices: Prices, capex_values, baseline_var
             rows.append({"prediction_error": err, "capex_per_machine": capex,
                          "threshold": float(best["health_threshold"].iloc[0]), **case})
     return pd.DataFrame(rows)
+
+
+def crew_costs(df: pd.DataFrame, hourly_cost: float, wage_premium: float, overtime_premium: float) -> pd.DataFrame:
+    """Replace the job-hours labour cost with the crew's payroll.
+
+    payroll = (paid shift hours + wage_premium x shift hours of cross-trained technicians) x rate
+              + overtime hours x rate x (1 + overtime_premium)
+
+    The simulation's `labor_cost` only counts hours spent on jobs; comparing crews of
+    different size needs the full payroll, since an idle technician is still paid.
+    """
+    out = df.copy()
+    out["payroll"] = ((df["duty_h"] + wage_premium * df["trained_duty_h"]) * hourly_cost
+                      + df["overtime_h"] * hourly_cost * (1 + overtime_premium))
+    out["crew_total_cost"] = df["total_cost"] - df["labor_cost"] + out["payroll"]
+    return out

@@ -25,6 +25,8 @@ class StationConfig:
     process_cv: float = 0.0          # variability of processing time (0 = deterministic)
     buffer_after: int | None = None  # capacity of the buffer feeding the next station
     repair_parts_cost: float = 0.0   # spare parts used by one failure repair
+    position_m: float = 0.0          # location along the shop floor (technician walking distance)
+    electrical_share: float = 0.0    # share of failures that need an electrical skill (rest: mechanical)
 
     @property
     def capacity_per_min(self) -> float:
@@ -90,6 +92,70 @@ class CostConfig:
     sensor_opex_per_machine_month: float = 0.0   # subscription, connectivity, batteries
 
 
+SKILLS = ("mech", "elec", "both")
+SKILL_LABELS = {"mech": "M", "elec": "E", "both": "M+E"}
+
+
+@dataclass(frozen=True)
+class ShiftConfig:
+    """A shift window, repeated every day, and the skills of the technicians on it."""
+
+    name: str
+    start_hour: float                     # hours after simulation start (0 = 00:00), modulo 24
+    technicians: tuple[str, ...]          # one skill entry per technician: mech | elec | both
+    hours: float = 8.0
+
+    def __post_init__(self):
+        object.__setattr__(self, "technicians", tuple(self.technicians))
+        bad = [t for t in self.technicians if t not in SKILLS]
+        if bad:
+            raise ValueError(f"shift {self.name}: unknown skills {bad}; use {SKILLS}")
+        if not 0 < self.hours <= 24:
+            raise ValueError(f"shift {self.name}: hours must be in (0, 24]")
+
+
+@dataclass(frozen=True)
+class CrewConfig:
+    """Realistic maintenance crew: shifts, skills and walking time.
+
+    When `enabled` is false the crew is idealised: `FactoryConfig.technicians`
+    generalists on duty around the clock who reach any machine instantly.
+    """
+
+    enabled: bool = False
+    shifts: tuple[ShiftConfig, ...] = ()
+    walk_speed_m_per_min: float = 60.0
+    workshop_position_m: float = 0.0      # where technicians start each shift
+    overtime_premium: float = 0.5         # extra pay share for overtime hours
+
+    def __post_init__(self):
+        shifts = tuple(s if isinstance(s, ShiftConfig) else ShiftConfig(**s) for s in self.shifts)
+        object.__setattr__(self, "shifts", shifts)
+        if self.enabled and not any(s.technicians for s in shifts):
+            raise ValueError("crew.enabled needs at least one shift with technicians")
+        if self.walk_speed_m_per_min <= 0:
+            raise ValueError("walk_speed_m_per_min must be > 0")
+
+    @property
+    def headcount(self) -> int:
+        return sum(len(s.technicians) for s in self.shifts)
+
+    def with_skills(self, shift_name: str, index: int, skill: str) -> "CrewConfig":
+        """Copy with one technician's skill changed (e.g. cross-training)."""
+        shifts = []
+        for s in self.shifts:
+            techs = list(s.technicians)
+            if s.name == shift_name:
+                techs[index] = skill
+            shifts.append(replace(s, technicians=tuple(techs)))
+        return replace(self, shifts=tuple(shifts))
+
+    def with_extra(self, shift_name: str, skill: str) -> "CrewConfig":
+        """Copy with one more technician on a shift (e.g. a new hire)."""
+        return replace(self, shifts=tuple(
+            replace(s, technicians=s.technicians + (skill,)) if s.name == shift_name else s for s in self.shifts))
+
+
 @dataclass(frozen=True)
 class FactoryConfig:
     name: str
@@ -104,6 +170,7 @@ class FactoryConfig:
     criticality: CriticalityConfig = field(default_factory=CriticalityConfig)
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
     costs: CostConfig = field(default_factory=CostConfig)
+    crew: CrewConfig = field(default_factory=CrewConfig)
 
     @property
     def horizon_min(self) -> float:
@@ -130,6 +197,10 @@ class FactoryConfig:
         """Return a copy with top-level fields replaced (e.g. technicians=3)."""
         return replace(self, **changes)
 
+    def with_crew(self, crew: CrewConfig | None = None, **changes: Any) -> "FactoryConfig":
+        """Return a copy with a new crew, or crew fields replaced (e.g. enabled=True)."""
+        return replace(self, crew=replace(crew or self.crew, **changes))
+
     def with_maintenance(self, **changes: Any) -> "FactoryConfig":
         """Return a copy with maintenance fields replaced (e.g. strategy="predictive")."""
         return replace(self, maintenance=replace(self.maintenance, **changes))
@@ -142,6 +213,8 @@ def _station_from_dict(d: dict[str, Any]) -> StationConfig:
     for attr in ("process_time_min", "mtbf_hours", "mttr_hours", "weibull_shape"):
         if getattr(station, attr) <= 0:
             raise ValueError(f"station {station.id}: {attr} must be > 0")
+    if not 0 <= station.electrical_share <= 1:
+        raise ValueError(f"station {station.id}: electrical_share must be between 0 and 1")
     return station
 
 
@@ -162,7 +235,8 @@ def config_from_dict(d: dict[str, Any]) -> FactoryConfig:
     if unknown:
         raise ValueError(f"station_strategies refers to unknown stations: {sorted(unknown)}")
     costs = CostConfig(**d.pop("costs", {}))
-    return FactoryConfig(stations=stations, criticality=crit, maintenance=maint, costs=costs, **d)
+    crew = CrewConfig(**d.pop("crew", {}))
+    return FactoryConfig(stations=stations, criticality=crit, maintenance=maint, costs=costs, crew=crew, **d)
 
 
 def load_config(path: str | Path) -> FactoryConfig:

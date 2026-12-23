@@ -1,6 +1,6 @@
 {
   "config": "configs/textile.yaml",
-  "config_sha256": "6e16fe601d9039f70a2453cbd1c4b8ed45e4aae37b9df37bbd561bdbf27d54b6",
+  "config_sha256": "a4fa2c12dacb6a1583bc202297da6b8847081670345fba26909d9f44801c7932",
   "scenario": "Tekstil – Pamuklu Dokuma Hattı",
   "technicians": 2,
   "horizon_days": 30,
