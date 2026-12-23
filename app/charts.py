@@ -108,19 +108,18 @@ def wait_by_station(df: pd.DataFrame, stations: list[tuple[str, str]], order: li
 
 
 # ---- line structure -----------------------------------------------------------
-def station_capacity(stations, bottleneck_id: str) -> go.Figure:
+def station_capacity(stations, caps: list[float], bottleneck_id: str, unit: str) -> go.Figure:
     names = [s.name for s in stations]
-    caps = [s.capacity_per_min * 60 for s in stations]
     colors = [SERIES[0] if s.id == bottleneck_id else NEUTRAL_LIGHT for s in stations]
     fig = go.Figure(go.Bar(
         x=names, y=caps, marker_color=colors,
-        customdata=[[s.machines, s.process_time_min] for s in stations],
-        hovertemplate="%{x}<br>%{y:.2f} parti/saat<br>%{customdata[0]} makine × %{customdata[1]} dk<extra></extra>",
+        customdata=[[s.machines] for s in stations],
+        hovertemplate=f"%{{x}}<br>%{{y:.2f}} {unit}/saat<br>%{{customdata[0]}} makine<extra></extra>",
     ))
     i = next(k for k, s in enumerate(stations) if s.id == bottleneck_id)
     fig.add_annotation(x=names[i], y=caps[i], text="Darboğaz", showarrow=False, yshift=14,
                        font=dict(color=INK, size=12))
-    fig.update_yaxes(title="Tasarım kapasitesi (parti/saat)")
+    fig.update_yaxes(title=f"Tasarım kapasitesi ({unit}/saat)")
     fig.update_layout(bargap=0.35)
     return _base(fig, "İstasyon kapasiteleri (arıza yokken)")
 
@@ -461,3 +460,45 @@ def skill_waits(rows: list[dict]) -> go.Figure:
     fig = _base(fig, "Arıza tipine göre bekleme: darboğaz kayıyor")
     fig.update_layout(legend=dict(orientation="h", yanchor="top", y=-0.15, xanchor="left", x=0))
     return fig
+
+
+# ---- fleet renewal ----------------------------------------------------------------
+def replacement_payback(single: pd.DataFrame, limit_months: float) -> go.Figure:
+    """Horizontal bars: payback of replacing one machine, best first, with the acceptance limit."""
+    s = single.sort_values("payback_months", ascending=False)
+    capped = s["payback_months"].clip(upper=limit_months * 4)
+    fig = go.Figure(go.Bar(
+        x=capped, y=s["label"], orientation="h",
+        marker_color=[SERIES[0] if m <= limit_months else NEUTRAL_LIGHT for m in s["payback_months"]],
+        text=[_payback_text(m) for m in s["payback_months"]], textposition="outside",
+        textfont=dict(color=INK_2), cliponaxis=False,
+        customdata=s[["price", "benefit_month"]].values,
+        hovertemplate="%{y}<br>Fiyat: %{customdata[0]:,.0f}<br>Aylık fayda: %{customdata[1]:,.0f}"
+                      "<br>Amorti: %{text}<extra></extra>",
+    ))
+    fig.add_vline(x=limit_months, line=dict(color=INK_2, width=1, dash="dot"))
+    fig.add_annotation(x=limit_months, y=1.0, yref="paper", text=f"{limit_months:g} ay", showarrow=False,
+                       xanchor="left", xshift=4, yanchor="bottom", font=dict(color=INK_2, size=11))
+    fig.update_xaxes(title="Amorti süresi (ay)", showgrid=True, gridcolor=GRID,
+                     range=[0, float(capped.max()) * 1.18])
+    fig.update_yaxes(gridcolor=SURFACE)
+    return _base(fig, "Tek makine yenilenirse: amorti süresi", height=120 + 26 * len(s))
+
+
+def replacement_curve(cum: pd.DataFrame, currency: str) -> go.Figure:
+    """Cumulative renewal in ranked order: total investment (x) vs monthly benefit (y)."""
+    c = cum.sort_values("rank")
+    xs, ys = [0.0, *c["price"]], [0.0, *c["benefit_month"]]
+    labels = ["", *c["machine"]]
+    pos = ["top left"] + ["top left" if i % 2 else "bottom right" for i in range(len(c))]
+    fig = go.Figure(go.Scatter(
+        x=xs, y=ys, mode="lines+markers+text", text=labels, textposition=pos,
+        textfont=dict(color=INK_2, size=11), cliponaxis=False,
+        line=dict(color=SERIES[0], width=2), marker=dict(size=8, line=dict(color=SURFACE, width=2)),
+        hovertemplate=f"+ %{{text}}<br>Toplam yatırım: %{{x:,.0f}} {currency}"
+                      f"<br>Aylık fayda: %{{y:,.0f}} {currency}<extra></extra>", showlegend=False,
+    ))
+    fig.update_xaxes(title=f"Toplam yatırım ({currency})", showgrid=True, gridcolor=GRID,
+                     range=[-0.03 * max(xs), 1.1 * max(xs)])
+    fig.update_yaxes(title=f"Aylık fayda ({currency})", range=[0, 1.15 * max(max(ys), 1)])
+    return _base(fig, "Sırayla yenilendikçe")

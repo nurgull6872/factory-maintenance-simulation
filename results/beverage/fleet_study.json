@@ -1,0 +1,22 @@
+{
+  "config": "configs/beverage.yaml",
+  "config_sha256": "2423a261011ae6ef38369bb4a2f08915eee422ae448705f137dce129c567ec7c",
+  "scenario": "İçecek – PET Dolum Hattı",
+  "policy": "Kritiklik",
+  "technicians": 1,
+  "horizon_days": 30,
+  "replications": 30,
+  "base_seed": 0,
+  "unit_margin": 1800,
+  "maintenance_strategy": "reactive",
+  "order": [
+    "replace packer-1",
+    "replace labeler-1",
+    "replace palletizer-1",
+    "replace blowmolder-1",
+    "replace filler-1",
+    "replace inspection-1",
+    "replace labeler-2"
+  ],
+  "generated": "2026-12-23"
+}

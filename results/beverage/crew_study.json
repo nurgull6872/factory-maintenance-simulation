@@ -1,0 +1,119 @@
+{
+  "config": "configs/beverage.yaml",
+  "config_sha256": "2423a261011ae6ef38369bb4a2f08915eee422ae448705f137dce129c567ec7c",
+  "scenario": "İçecek – PET Dolum Hattı",
+  "horizon_days": 30,
+  "replications": 30,
+  "base_seed": 0,
+  "maintenance_strategy": "reactive",
+  "ideal_technicians": 1,
+  "shifts": [
+    {
+      "name": "Gündüz",
+      "start_hour": 6,
+      "hours": 8.0,
+      "technicians": [
+        "mech",
+        "elec"
+      ]
+    },
+    {
+      "name": "Akşam",
+      "start_hour": 14,
+      "hours": 8.0,
+      "technicians": [
+        "mech",
+        "elec"
+      ]
+    },
+    {
+      "name": "Gece",
+      "start_hour": 22,
+      "hours": 8.0,
+      "technicians": [
+        "mech"
+      ]
+    }
+  ],
+  "train_order": [
+    {
+      "shift": "Gece",
+      "index": 0,
+      "skill": "mech"
+    },
+    {
+      "shift": "Akşam",
+      "index": 1,
+      "skill": "elec"
+    },
+    {
+      "shift": "Akşam",
+      "index": 0,
+      "skill": "mech"
+    },
+    {
+      "shift": "Gündüz",
+      "index": 0,
+      "skill": "mech"
+    },
+    {
+      "shift": "Gündüz",
+      "index": 1,
+      "skill": "elec"
+    }
+  ],
+  "greedy_log": [
+    {
+      "step": 1,
+      "tried": {
+        "Akşam#0": 11036316,
+        "Akşam#1": 11077073,
+        "Gece#0": 9023316,
+        "Gündüz#0": 11036128,
+        "Gündüz#1": 11081323
+      },
+      "chosen": "Gece#0"
+    },
+    {
+      "step": 2,
+      "tried": {
+        "Akşam#0": 8996362,
+        "Akşam#1": 8988262,
+        "Gündüz#0": 9010527,
+        "Gündüz#1": 9004646
+      },
+      "chosen": "Akşam#1"
+    },
+    {
+      "step": 3,
+      "tried": {
+        "Akşam#0": 8951939,
+        "Gündüz#0": 8959747,
+        "Gündüz#1": 8952403
+      },
+      "chosen": "Akşam#0"
+    },
+    {
+      "step": 4,
+      "tried": {
+        "Gündüz#0": 8924995,
+        "Gündüz#1": 8928507
+      },
+      "chosen": "Gündüz#0"
+    },
+    {
+      "step": 5,
+      "tried": {
+        "Gündüz#1": 8890684
+      },
+      "chosen": "Gündüz#1"
+    }
+  ],
+  "hire": {
+    "shift": "Gece",
+    "skill": "elec"
+  },
+  "technician_hourly_cost": 450,
+  "overtime_premium": 0.5,
+  "generated": "2026-12-23"
+}

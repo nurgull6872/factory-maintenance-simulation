@@ -129,3 +129,29 @@ def crew_costs(df: pd.DataFrame, hourly_cost: float, wage_premium: float, overti
                       + df["overtime_h"] * hourly_cost * (1 + overtime_premium))
     out["crew_total_cost"] = df["total_cost"] - df["labor_cost"] + out["payroll"]
     return out
+
+
+def replacement_table(fleet: pd.DataFrame, unit_margin: float, price_scale: float = 1.0,
+                      horizon_days: float = 30.0) -> pd.DataFrame:
+    """Payback of replacing machines, from results/<scenario>/fleet_study.csv rows.
+
+    Monthly benefit = cost saving (downtime, labour, parts) + extra output x unit margin.
+    Rows with stage "single" replace one machine; "cumulative" rows replace the first
+    k machines of the ranking. Prices are scaled by `price_scale`.
+    """
+    months = horizon_days / 30.0
+    base = fleet[fleet["stage"] == "baseline"]
+    b_cost, b_out = base["total_cost"].mean() / months, base["throughput"].mean() / months
+    rows = []
+    for (stage, variant), g in fleet[fleet["stage"] != "baseline"].groupby(["stage", "variant"], sort=False):
+        saving = b_cost - g["total_cost"].mean() / months
+        extra = g["throughput"].mean() / months - b_out
+        benefit = saving + extra * unit_margin
+        price = float(g["price"].iloc[0]) * price_scale
+        rows.append({"stage": stage, "variant": variant, "rank": int(g["rank"].iloc[0]),
+                     "station_id": g["station_id"].iloc[0], "machine": g["machine"].iloc[0],
+                     "model": g["model"].iloc[0], "age": float(g["age"].iloc[0]), "price": price,
+                     "cost_saving_month": saving, "extra_output_month": extra, "benefit_month": benefit,
+                     "payback_months": payback_months(price, benefit),
+                     "first_year_net": 12 * benefit - price})
+    return pd.DataFrame(rows).sort_values(["stage", "rank"]).reset_index(drop=True)

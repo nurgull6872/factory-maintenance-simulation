@@ -180,6 +180,68 @@ The dashboard has a toggle that switches every tab to the realistic crew.
 
 ![Crew and cross-training](docs/img/crew.png)
 
+### Machine fleet: which machines should be replaced first?
+
+In a real mill machines of one station are not identical. With the fleet switched on, every machine has a
+model and an age ([`configs/textile.yaml`](configs/textile.yaml)): a model scales the station's MTBF, MTTR,
+speed and parts cost, and age worsens them by 1.5% (MTBF), 1% (MTTR) and 1.5% (parts) per year, compounded.
+The textile mill then has 3–25-year-old machines, including four old rapier looms next to four air-jet looms;
+output drops to 3,552 lots and technician utilization rises to 79%.
+
+[`scripts/fleet_study.py`](scripts/fleet_study.py) replaces each machine in turn by a new one (same failure
+scenarios), ranks them by payback, then replaces them cumulatively in that order. Monthly benefit = cost saving
+(downtime, labour, parts) + extra output × contribution margin (3,000 TRY/lot, consistent with the bottleneck's
+downtime cost). New machine prices are not published by the makers; the scenario uses rough estimates
+(e.g. ~USD 90k per air-jet loom, ~USD 450k for a blowroom line) and the dashboard has a price multiplier.
+
+| Rank | Machine | Price (TRY) | Monthly benefit (TRY) | Payback |
+|---:|---|---:|---:|---:|
+| 1–4 | the four rapier looms (15–24 years) | 4.6 M each | 0.70–0.92 M each | 5.0–6.6 months |
+| 5 | dyeing jet, 20 years | 15.3 M | 2.29 M | 6.7 months |
+| 6 | drawing frame, 16 years | 3.1 M | 0.41 M | 7.5 months |
+| 7 | carding machine, 21 years | 6.1 M | 0.79 M | 7.8 months |
+| 10 | blowroom line (bottleneck), 14 years | 23.0 M | 1.62 M | 14.2 months |
+| 18, 19, 21, 23 | old ring frames (11–25 years) | 15.3 M each | 0.17–0.27 M each | 4.7–7.7 years |
+
+- **8 of 26 machines pay back within a year** (58 M TRY together).
+- **Cheap and failure-prone first.** Old looms are inexpensive and break often; their failures also keep the
+  crew busy, so replacing them shortens every other machine's wait.
+- **The bottleneck brings the most output but not the fastest payback.** A new blowroom line adds 111 lots a
+  month, but its price puts it at 14 months.
+- **Ring frames are the worst candidates** despite being the oldest: six parallel frames absorb one failure.
+- Replacing the top 8 together saves 7.0 M TRY a month: less than the sum of the singles (8.2 M), because the
+  crew congestion each one relieves overlaps.
+
+![Machine renewal](docs/img/fleet.png)
+
+### Second scenario: a PET bottling line, same engine, different answers
+
+[`configs/beverage.yaml`](configs/beverage.yaml) is a 24,000 bottles/hour water and soft-drink line (one unit =
+a pallet of 1,200 bottles): blow molder, filler-capper, two labelers in parallel, inspection, case packer,
+palletizer. It is deliberately unlike the mill: mostly single machines, conveyor-sized buffers, a V-curve
+(the filler is the slowest machine), frequent short breakdowns, one technician. No engine code is
+scenario-specific; every study above was rerun on it with the same scripts.
+
+| 30 paired replications, 30 days | Textile mill | Bottling line |
+|---|---:|---:|
+| Structure | 8 stations, 26 machines, parallel twins | 6 stations, 7 machines, mostly single |
+| Line efficiency (reactive, criticality rule) | 87.9% | 75.8% |
+| Criticality rule vs FIFO, output | **+1.3%** (CI +40 … +60 lots) | −0.0% (CI −5 … +2, n.s.) |
+| Predictive maintenance (±20% sensor) vs reactive | output +6.2%, cost −34.6% | output **+13.0%**, cost −29.0% |
+| Sensor payback, whole line | ~2 weeks | ~6 days |
+| Realistic crew vs idealised, output | −7.0% | −11.4% |
+| Best crew move | cross-train 3 ≈ hire 1 | cross-training the night mechanic alone recovers 95% of what the skill split costs |
+| First machine to replace | old rapier looms (5 months) | old case packer (8.7 months) |
+| Replacing several machines together | less than the sum of the singles | **more** than the sum |
+
+- **Prioritization only pays where machines differ in criticality.** On the bottling line almost every machine
+  stops the whole line within minutes, so every failure is equally urgent, and with one technician at 34%
+  utilization a queue rarely forms. The criticality rule is neither better nor worse than FIFO there.
+- **Prevention is worth more on a series line of single machines:** every avoided failure is an avoided line stop.
+- **Renewals overlap in the mill but compound on the bottling line.** In the mill, part of each renewal's benefit
+  is relieving a busy crew, and those reliefs overlap. On a series line, availabilities multiply, so improving
+  one machine makes improving the next one worth more.
+
 ### How it works
 
 **Model** ([`src/factorysim/model.py`](src/factorysim/model.py))
@@ -212,6 +274,8 @@ uv run streamlit run app/streamlit_app.py                 # interactive dashboar
 uv run python scripts/run_experiment.py configs/textile.yaml --reps 30   # reproduce the tables above
 uv run python scripts/maintenance_study.py configs/textile.yaml --reps 30 # maintenance strategy + sensor study
 uv run python scripts/crew_study.py configs/textile.yaml --reps 30        # realistic crew and cross-training
+uv run python scripts/fleet_study.py configs/textile.yaml --reps 30       # machine renewal ranking
+# the same scripts take configs/beverage.yaml; results go to results/<scenario>/
 uv run pytest                                             # tests
 
 # calibration notebook
@@ -245,7 +309,7 @@ notebooks/        calibration analysis (renders on GitHub)
 app/              Streamlit dashboard and Plotly charts
 configs/          factory scenarios (YAML)
 scripts/          experiment runners, data download
-results/          precomputed maintenance, sensor and crew studies read by the dashboard
+results/          precomputed studies per scenario (results/textile/, results/beverage/) read by the dashboard
 tests/            pytest suite
 ```
 
@@ -259,7 +323,9 @@ tests/            pytest suite
 - [ ] One-off project costs (integration, training, data platform) and the sensor's learning period are not modelled.
 - [x] Realistic crew: shifts, mechanical/electrical skills, walking time; cross-training vs hiring.
 - [ ] No speed differences between technicians of the same skill; a half-done job is not handed over at shift change.
-- [ ] Second scenario (e.g. automotive assembly) to show the engine is sector-agnostic.
+- [x] Machine heterogeneity (model and age) and a renewal ranking.
+- [x] Second scenario (PET bottling line) with every study rerun.
+- [ ] Renewal ignores the old machine's resale value, financing and tax.
 
 ---
 
@@ -406,6 +472,66 @@ olarak varsayıldı (tahmin; panodan değiştirilebilir).
 
 Panodaki anahtarla tüm sekmeler gerçekçi ekiple çalışabiliyor.
 
+### Makine parkı: hangi makine önce yenilenmeli?
+
+Gerçek bir fabrikada aynı istasyondaki makineler birbirinin aynısı değildir. Makine parkı açıkken her makinenin bir
+modeli ve yaşı var ([`configs/textile.yaml`](configs/textile.yaml)). Model, istasyonun MTBF, MTTR, hız ve parça
+maliyetini bir katsayıyla değiştirir; yaş bunları her yıl bileşik olarak kötüleştirir (MTBF %1,5, MTTR %1, parça
+%1,5). Tekstil fabrikasında 3–25 yaşında makineler var; dört eski kancalı tezgâh dört hava jetli tezgâhın yanında
+çalışıyor. Üretim 3.552 partiye düşüyor, teknisyen doluluğu %79'a çıkıyor.
+
+[`scripts/fleet_study.py`](scripts/fleet_study.py) her makineyi sırayla yenisiyle değiştiriyor (aynı arıza
+senaryolarıyla), amorti süresine göre sıralıyor ve bu sırayla birikimli olarak yeniliyor. Aylık fayda = maliyet
+tasarrufu (duruş, işçilik, parça) + ek üretim × katkı payı (parti başı 3.000 TRY; darboğazın duruş maliyetiyle
+tutarlı). Yeni makine fiyatları üreticiler tarafından yayımlanmıyor; senaryoda kaba tahminler var (ör. hava jetli
+tezgâh ~90 bin USD, harman hattı ~450 bin USD) ve panoda fiyat çarpanı bulunuyor.
+
+| Sıra | Makine | Fiyat (TRY) | Aylık fayda (TRY) | Amorti |
+|---:|---|---:|---:|---:|
+| 1–4 | dört kancalı tezgâh (15–24 yaş) | tanesi 4,6 M | tanesi 0,70–0,92 M | 5,0–6,6 ay |
+| 5 | jet boya, 20 yaş | 15,3 M | 2,29 M | 6,7 ay |
+| 6 | cer, 16 yaş | 3,1 M | 0,41 M | 7,5 ay |
+| 7 | tarak, 21 yaş | 6,1 M | 0,79 M | 7,8 ay |
+| 10 | harman hattı (darboğaz), 14 yaş | 23,0 M | 1,62 M | 14,2 ay |
+| 18, 19, 21, 23 | eski ring makineleri (11–25 yaş) | tanesi 15,3 M | tanesi 0,17–0,27 M | 4,7–7,7 yıl |
+
+- **26 makineden 8'i bir yıl içinde kendini ödüyor** (toplam 58 M TRY).
+- **Önce ucuz ve sık arızalananlar.** Eski tezgâhlar ucuz ve sık bozuluyor; arızaları ekibi de meşgul ettiği için
+  yenilenmeleri diğer makinelerin bekleme süresini de kısaltıyor.
+- **Darboğaz en çok üretimi getiriyor ama en hızlı dönen değil.** Yeni harman hattı ayda 111 parti ekliyor, fiyatı
+  yüzünden 14 ayda dönüyor.
+- **En yaşlı olmalarına rağmen ring makineleri en kötü aday:** altı paralel makine bir arızayı karşılıyor.
+- İlk 8'i birlikte yenilemek ayda 7,0 M TRY kazandırıyor: tek tek toplamdan (8,2 M) az, çünkü her birinin ekip
+  üzerindeki rahatlatıcı etkisi örtüşüyor.
+
+### İkinci senaryo: PET dolum hattı; aynı motor, farklı cevaplar
+
+[`configs/beverage.yaml`](configs/beverage.yaml) saatte 24.000 şişelik bir su ve meşrubat hattı (bir birim = 1.200
+şişelik palet): şişirme, dolum-kapak, paralel iki etiket makinesi, kontrol, paketleme, paletleme. Fabrikadan
+bilerek farklı: makineler çoğunlukla tek, ara stoklar konveyör boyunda, V-eğrisi var (en yavaş makine dolum),
+arızalar sık ve kısa, tek teknisyen. Motor kodunda senaryoya özgü hiçbir şey yok; yukarıdaki tüm analizler aynı
+scriptlerle bu hat için de çalıştırıldı.
+
+| 30 eşleştirilmiş tekrar, 30 gün | Tekstil fabrikası | Dolum hattı |
+|---|---:|---:|
+| Yapı | 8 istasyon, 26 makine, paralel eşler | 6 istasyon, 7 makine, çoğu tek |
+| Hat verimi (reaktif, kritiklik kuralı) | %87,9 | %75,8 |
+| Kritiklik kuralı – FIFO, üretim | **+%1,3** (GA +40 … +60 parti) | −%0,0 (GA −5 … +2, anlamsız) |
+| Kestirimci bakım (±%20 sensör) – reaktif | üretim +%6,2, maliyet −%34,6 | üretim **+%13,0**, maliyet −%29,0 |
+| Sensör amortisi, tüm hat | ~2 hafta | ~6 gün |
+| Gerçekçi ekip – ideal ekip, üretim | −%7,0 | −%11,4 |
+| En iyi ekip hamlesi | 3 kişi eğitmek ≈ 1 işe alım | yalnızca gece mekanikçisini eğitmek, uzmanlık ayrımının yol açtığı kaybın %95'ini geri getiriyor |
+| İlk yenilenecek makine | eski kancalı tezgâhlar (5 ay) | eski paketleme makinesi (8,7 ay) |
+| Birkaç makineyi birlikte yenilemek | tek tek toplamdan az | tek tek toplamdan **fazla** |
+
+- **Önceliklendirme yalnızca makinelerin kritikliği farklıysa işe yarıyor.** Dolum hattında neredeyse her makine
+  hattı dakikalar içinde durduruyor; her arıza eşit derecede acil. Tek teknisyenin doluluğu %34 olduğu için kuyruk
+  da nadiren oluşuyor. Kritiklik kuralı orada FIFO'dan ne iyi ne kötü.
+- **Tek makineli seri hatta önleyici bakım daha değerli:** önlenen her arıza, önlenen bir hat duruşu demek.
+- **Yenilemeler fabrikada örtüşüyor, dolum hattında birbirini büyütüyor.** Fabrikada her yenilemenin faydasının bir
+  kısmı ekibi rahatlatmaktan geliyor ve bu etkiler örtüşüyor. Seri hatta istasyonların kullanılabilirlikleri
+  çarpılıyor; bir makineyi iyileştirmek, sıradakini iyileştirmenin değerini artırıyor.
+
 ### Kritiklik skoru
 
 ```
@@ -428,6 +554,8 @@ uv run streamlit run app/streamlit_app.py
 uv run python scripts/run_experiment.py configs/textile.yaml --reps 30
 uv run python scripts/maintenance_study.py configs/textile.yaml --reps 30
 uv run python scripts/crew_study.py configs/textile.yaml --reps 30
+uv run python scripts/fleet_study.py configs/textile.yaml --reps 30
+# aynı scriptler configs/beverage.yaml ile de çalışır; sonuçlar results/<senaryo>/ altına yazılır
 uv run pytest
 ```
 
@@ -442,4 +570,6 @@ uv run pytest
 - [ ] Tek seferlik proje giderleri (entegrasyon, eğitim, veri altyapısı) ve sensörün öğrenme süresi modellenmedi.
 - [x] Gerçekçi ekip: vardiya, mekanik/elektrik uzmanlığı, yürüme süresi; çapraz eğitim ile işe alım karşılaştırması.
 - [ ] Aynı uzmanlıktaki teknisyenler arasında hız farkı yok; vardiya devrinde yarım iş devredilmiyor.
-- [ ] Motorun sektörden bağımsız olduğunu göstermek için ikinci bir senaryo (ör. otomotiv montaj).
+- [x] Makine farklılığı (model ve yaş) ve yenileme sıralaması.
+- [x] İkinci senaryo (PET dolum hattı), tüm analizler yeniden çalıştırıldı.
+- [ ] Yenileme analizi eski makinenin satış değerini, finansmanı ve vergiyi hesaba katmıyor.

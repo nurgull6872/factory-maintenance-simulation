@@ -2,9 +2,9 @@
 plus a sensor deployment study: which stations should get sensors first?
 
 Writes, for the dashboard:
-  results/maintenance_study.csv   one row per variant x policy x replication
-  results/sensor_deployment.csv   station-by-station predictive deployment (criticality policy)
-  results/maintenance_study.json  metadata
+  results/<scenario>/maintenance_study.csv   one row per variant x policy x replication
+  results/<scenario>/sensor_deployment.csv   station-by-station predictive deployment (criticality policy)
+  results/<scenario>/maintenance_study.json  metadata
 
     uv run python scripts/maintenance_study.py configs/textile.yaml --reps 30
 """
@@ -96,7 +96,7 @@ def main() -> None:
     ap.add_argument("config")
     ap.add_argument("--reps", type=int, default=30)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--out", default=str(ROOT / "results" / "maintenance_study"))
+    ap.add_argument("--out", default=None, help="default: results/<config name>/maintenance_study")
     args = ap.parse_args()
 
     cfg_path = Path(args.config)
@@ -106,7 +106,7 @@ def main() -> None:
     df = run_variants(variants, ["FIFO", "Kritiklik"], args.reps, args.seed)
     df = df.merge(meta, on="variant", how="left")
 
-    out = Path(args.out)
+    out = Path(args.out) if args.out else ROOT / "results" / Path(args.config).stem / "maintenance_study"
     out.parent.mkdir(parents=True, exist_ok=True)
     keep = ["variant", "strategy", "pm_interval_factor", "health_threshold", "prediction_error",
             "pm_duration_factor", "policy", "replication", "throughput", "failures", "pms_completed",

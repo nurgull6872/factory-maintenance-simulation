@@ -40,6 +40,8 @@ def _collect(factory: Factory, policy: str, seed: int) -> SimulationResult:
         down_h = hours["waiting_repair"] + hours["in_repair"] + hours["in_pm"]
         machine_rows.append({
             "machine": m.id,
+            "model": m.params.model or "",
+            "age": m.params.age,
             "station": m.station.name,
             "station_id": m.station.id,
             **{f"{s}_h": h for s, h in hours.items()},
@@ -107,10 +109,9 @@ def _collect(factory: Factory, policy: str, seed: int) -> SimulationResult:
     downtime_cost = float(machines["downtime_cost"].sum())
     # hours actually spent on jobs, plus the legal premium on the overtime part of them
     labor_cost = (busy_h + overtime_h * cfg.crew.overtime_premium) * cfg.technician_hourly_cost
-    parts = {s.id: s.repair_parts_cost for s in cfg.stations}
-    repair_parts_cost = float(sum(parts[r.machine.station.id] for r in factory.crew.completed))
+    repair_parts_cost = float(sum(r.machine.params.repair_parts_cost for r in factory.crew.completed))
     # PM parts at factor 1, so the dashboard can rescale them without re-running
-    pm_parts_base = float(sum(parts[p.machine.station.id] for p in factory.crew.completed_pm))
+    pm_parts_base = float(sum(p.machine.params.repair_parts_cost for p in factory.crew.completed_pm))
     pm_parts_cost = pm_parts_base * cfg.maintenance.pm_parts_factor
     months = cfg.horizon_days / 30.0
     sensor_opex = cfg.sensor_machines * cfg.costs.sensor_opex_per_machine_month * months

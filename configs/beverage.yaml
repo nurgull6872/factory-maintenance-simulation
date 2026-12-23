@@ -1,0 +1,173 @@
+# PET bottling line for still water / soft drinks, 0.5 L, rated 24,000 bottles/hour at the filler.
+# One "unit" is a pallet of 1,200 bottles (100 cases x 12), so the filler makes 20 pallets/hour.
+#
+# Structure (deliberately unlike the textile mill)
+#   - single machines in series, except two labelers working in parallel;
+#   - accumulation conveyors hold only 1-3 pallets' worth of bottles, so a stop
+#     reaches the filler within minutes;
+#   - V-curve: the filler is the slowest machine, machines before and after it are
+#     rated 10-30% faster so they can catch up after a stop.
+#
+# Calibration
+#   weibull_shape: 2.17, transferred from the Azure PdM fit (see the textile scenario).
+#   mtbf/mttr: breakdowns that need a technician (operator-cleared micro-stops are not
+#     modelled), engineering estimates. One technician covers the line in the ideal crew.
+#   unit_margin 1,800 TRY/pallet (1.5 TRY contribution per bottle), so a filler stop
+#     costs 20 x 1,800 = 36,000 TRY/hour.
+#   Machine prices: makers publish no list prices; rough estimates in TRY at 51 TRY/USD
+#     (a used 24-valve monobloc was listed at USD 240,000; a new high-speed combi costs
+#     several times that).
+
+name: "İçecek – PET Dolum Hattı"
+description: >
+  Şişirmeden paletlemeye 6 istasyonlu yüksek hızlı dolum hattı. Makineler çoğunlukla tek,
+  ara stoklar konveyör boyunda; tek teknisyen hattın tamamına bakıyor.
+unit_name: "palet"
+unit_margin: 1800
+currency: "TRY"
+horizon_days: 30
+technicians: 1
+technician_hourly_cost: 450
+initial_buffer_fill: 0.5
+
+criticality:
+  impact_floor: 0.1
+  urgency_floor: 0.5
+
+maintenance:
+  strategy: reactive
+  pm_parts_factor: 0.5
+
+crew:
+  enabled: false
+  walk_speed_m_per_min: 50
+  workshop_position_m: 40
+  overtime_premium: 0.5
+  shifts:
+    - {name: Gündüz, start_hour: 6, technicians: [mech, elec]}
+    - {name: Akşam, start_hour: 14, technicians: [mech, elec]}
+    - {name: Gece, start_hour: 22, technicians: [mech]}
+
+fleet:
+  enabled: false
+  aging: {mtbf_loss_per_year: 0.015, mttr_gain_per_year: 0.01, parts_gain_per_year: 0.015}
+  models:
+    blow_old: {name: "Şişirme, eski"}
+    blow_new: {name: "Şişirme, yeni", mtbf_factor: 1.3, mttr_factor: 0.85, parts_factor: 0.9, price: 61200000}        # ~1.2M USD
+    filler_old: {name: "Dolum-kapak, eski"}
+    filler_new: {name: "Dolum-kapak, yeni", mtbf_factor: 1.3, mttr_factor: 0.85, parts_factor: 0.9, price: 51000000}  # ~1.0M USD
+    labeler_old: {name: "Etiket, eski"}
+    labeler_new: {name: "Etiket, yeni", mtbf_factor: 1.3, mttr_factor: 0.85, speed_factor: 1.1, parts_factor: 0.9, price: 12750000}  # ~250k USD
+    inspect_old: {name: "Kontrol, eski"}
+    inspect_new: {name: "Kontrol, yeni", mtbf_factor: 1.3, mttr_factor: 0.85, parts_factor: 0.9, price: 7650000}      # ~150k USD
+    packer_old: {name: "Paketleme, eski"}
+    packer_new: {name: "Paketleme, yeni", mtbf_factor: 1.3, mttr_factor: 0.85, parts_factor: 0.9, price: 17850000}    # ~350k USD
+    pallet_old: {name: "Paletleme, eski"}
+    pallet_new: {name: "Paletleme, yeni", mtbf_factor: 1.3, mttr_factor: 0.85, parts_factor: 0.9, price: 15300000}    # ~300k USD
+
+costs:
+  sensor_capex_per_machine: 51000       # 1,000 USD (same sensor market as the textile scenario)
+  sensor_opex_per_machine_month: 1275   # 25 USD
+
+stations:
+  - id: blowmolder
+    name: "Şişirme"
+    machines: 1
+    process_time_min: 2.73        # rated 110% of the filler
+    mtbf_hours: 14
+    mttr_hours: 1.5
+    weibull_shape: 2.17
+    repair_cv: 0.6
+    downtime_cost_per_hour: 32000
+    buffer_after: 1               # air conveyor
+    repair_parts_cost: 15000
+    position_m: 0
+    electrical_share: 0.4
+    replace_with: blow_new
+    units:
+      - {model: blow_old, age: 11}
+
+  - id: filler
+    name: "Dolum-Kapak"
+    machines: 1
+    process_time_min: 3.0         # 24,000 bph = 20 pallets/hour: the line's bottleneck
+    mtbf_hours: 16
+    mttr_hours: 1.2
+    weibull_shape: 2.17
+    repair_cv: 0.6
+    downtime_cost_per_hour: 36000
+    buffer_after: 2
+    repair_parts_cost: 12000
+    position_m: 15
+    electrical_share: 0.45
+    replace_with: filler_new
+    units:
+      - {model: filler_old, age: 8}
+
+  - id: labeler
+    name: "Etiket"
+    machines: 2
+    process_time_min: 5.0         # each labeler 60% of the filler rate
+    mtbf_hours: 9
+    mttr_hours: 0.8
+    weibull_shape: 2.17
+    repair_cv: 0.6
+    downtime_cost_per_hour: 18000
+    buffer_after: 1
+    repair_parts_cost: 4000
+    position_m: 35
+    electrical_share: 0.5
+    replace_with: labeler_new
+    units:
+      - {model: labeler_old, age: 14}
+      - {model: labeler_new, age: 3}
+
+  - id: inspection
+    name: "Kontrol-Kodlama"
+    machines: 1
+    process_time_min: 2.31        # 130%
+    mtbf_hours: 30
+    mttr_hours: 0.5
+    weibull_shape: 2.17
+    repair_cv: 0.6
+    downtime_cost_per_hour: 30000
+    buffer_after: 2
+    repair_parts_cost: 3000
+    position_m: 50
+    electrical_share: 0.7
+    replace_with: inspect_new
+    units:
+      - {model: inspect_old, age: 5}
+
+  - id: packer
+    name: "Paketleme"
+    machines: 1
+    process_time_min: 2.6         # 115%
+    mtbf_hours: 10
+    mttr_hours: 1.0
+    weibull_shape: 2.17
+    repair_cv: 0.6
+    downtime_cost_per_hour: 30000
+    buffer_after: 3
+    repair_parts_cost: 6000
+    position_m: 65
+    electrical_share: 0.4
+    replace_with: packer_new
+    units:
+      - {model: packer_old, age: 16}
+
+  - id: palletizer
+    name: "Paletleme"
+    machines: 1
+    process_time_min: 2.4         # 125%
+    mtbf_hours: 24
+    mttr_hours: 1.0
+    weibull_shape: 2.17
+    repair_cv: 0.6
+    downtime_cost_per_hour: 25000
+    repair_parts_cost: 5000
+    position_m: 80
+    electrical_share: 0.35
+    replace_with: pallet_new
+    units:
+      - {model: pallet_old, age: 12}

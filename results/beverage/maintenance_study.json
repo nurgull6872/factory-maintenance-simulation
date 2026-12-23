@@ -1,0 +1,29 @@
+{
+  "config": "configs/beverage.yaml",
+  "config_sha256": "2423a261011ae6ef38369bb4a2f08915eee422ae448705f137dce129c567ec7c",
+  "scenario": "İçecek – PET Dolum Hattı",
+  "technicians": 1,
+  "horizon_days": 30,
+  "replications": 30,
+  "base_seed": 0,
+  "deployment_baseline": {
+    "strategy": "preventive",
+    "pm_interval_factor": 0.9
+  },
+  "deployment_sensor": {
+    "health_threshold": 0.2,
+    "prediction_error": 0.2
+  },
+  "deployment_order": [
+    "blowmolder",
+    "packer",
+    "filler",
+    "labeler",
+    "palletizer",
+    "inspection"
+  ],
+  "sensor_capex_per_machine": 51000,
+  "sensor_opex_per_machine_month": 1275,
+  "pm_parts_factor": 0.5,
+  "generated": "2026-12-23"
+}

@@ -10,6 +10,14 @@ import yaml
 
 
 @dataclass(frozen=True)
+class UnitConfig:
+    """One physical machine of a station: its model (None = the station's base machine) and age."""
+
+    model: str | None = None
+    age: float = 0.0
+
+
+@dataclass(frozen=True)
 class StationConfig:
     """A production stage made of identical parallel machines."""
 
@@ -27,6 +35,12 @@ class StationConfig:
     repair_parts_cost: float = 0.0   # spare parts used by one failure repair
     position_m: float = 0.0          # location along the shop floor (technician walking distance)
     electrical_share: float = 0.0    # share of failures that need an electrical skill (rest: mechanical)
+    units: tuple[UnitConfig, ...] = ()   # per-machine model and age (used when fleet.enabled)
+    replace_with: str | None = None      # machine model bought when a machine of this station is replaced
+
+    def __post_init__(self):
+        object.__setattr__(self, "units", tuple(u if isinstance(u, UnitConfig) else UnitConfig(**u)
+                                                for u in self.units))
 
     @property
     def capacity_per_min(self) -> float:
@@ -90,6 +104,56 @@ class CostConfig:
 
     sensor_capex_per_machine: float = 0.0        # one-off hardware + installation
     sensor_opex_per_machine_month: float = 0.0   # subscription, connectivity, batteries
+
+
+@dataclass(frozen=True)
+class MachineModel:
+    """A machine model, relative to the station's base parameters."""
+
+    name: str
+    mtbf_factor: float = 1.0      # x station MTBF
+    mttr_factor: float = 1.0      # x station MTTR
+    speed_factor: float = 1.0     # x station speed (process time is divided by it)
+    parts_factor: float = 1.0     # x station repair parts cost
+    price: float = 0.0            # purchase + installation of a new machine
+
+
+@dataclass(frozen=True)
+class AgingConfig:
+    """How age worsens a machine (compounded per year)."""
+
+    mtbf_loss_per_year: float = 0.0
+    mttr_gain_per_year: float = 0.0
+    parts_gain_per_year: float = 0.0
+
+
+@dataclass(frozen=True)
+class MachineParams:
+    model: str | None
+    age: float
+    mtbf_hours: float
+    mttr_hours: float
+    process_time_min: float
+    repair_parts_cost: float
+
+
+@dataclass(frozen=True)
+class FleetConfig:
+    """Machine heterogeneity. Disabled: every machine is the station's base machine, age 0."""
+
+    enabled: bool = False
+    models: tuple[tuple[str, MachineModel], ...] = ()
+    aging: AgingConfig = field(default_factory=AgingConfig)
+
+    def __post_init__(self):
+        models = self.models.items() if isinstance(self.models, dict) else self.models
+        object.__setattr__(self, "models", tuple(
+            (k, m if isinstance(m, MachineModel) else MachineModel(**m)) for k, m in models))
+        if not isinstance(self.aging, AgingConfig):
+            object.__setattr__(self, "aging", AgingConfig(**self.aging))
+
+    def model(self, key: str) -> MachineModel:
+        return dict(self.models)[key]
 
 
 SKILLS = ("mech", "elec", "both")
@@ -165,12 +229,51 @@ class FactoryConfig:
     horizon_days: float = 30.0
     initial_buffer_fill: float = 0.5
     unit_name: str = "unit"
+    unit_margin: float = 0.0          # contribution margin per finished unit (values extra output)
     currency: str = "TRY"
     description: str = ""
     criticality: CriticalityConfig = field(default_factory=CriticalityConfig)
     maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
     costs: CostConfig = field(default_factory=CostConfig)
     crew: CrewConfig = field(default_factory=CrewConfig)
+    fleet: FleetConfig = field(default_factory=FleetConfig)
+
+    # ---- machine heterogeneity --------------------------------------------
+    def machine_params(self, station: StationConfig, k: int) -> MachineParams:
+        """Effective parameters of machine k of a station (model and age applied when the fleet is on)."""
+        if not self.fleet.enabled or not station.units:
+            return MachineParams(None, 0.0, station.mtbf_hours, station.mttr_hours, station.process_time_min,
+                                 station.repair_parts_cost)
+        unit = station.units[k]
+        m = self.fleet.model(unit.model) if unit.model else MachineModel("base")
+        a, g = unit.age, self.fleet.aging
+        return MachineParams(
+            unit.model, a,
+            station.mtbf_hours * m.mtbf_factor * (1 - g.mtbf_loss_per_year) ** a,
+            station.mttr_hours * m.mttr_factor * (1 + g.mttr_gain_per_year) ** a,
+            station.process_time_min / m.speed_factor,
+            station.repair_parts_cost * m.parts_factor * (1 + g.parts_gain_per_year) ** a,
+        )
+
+    def station_capacity(self, station: StationConfig) -> float:
+        """Units per minute with every machine running."""
+        if not self.fleet.enabled or not station.units:
+            return station.capacity_per_min
+        return sum(1.0 / self.machine_params(station, k).process_time_min for k in range(station.machines))
+
+    def with_unit(self, station_id: str, k: int, model: str | None, age: float = 0.0) -> "FactoryConfig":
+        """Copy with machine k of a station replaced (e.g. by a new machine of `model`)."""
+        stations = []
+        for st in self.stations:
+            if st.id == station_id:
+                units = list(st.units)
+                units[k] = UnitConfig(model, age)
+                st = replace(st, units=tuple(units))
+            stations.append(st)
+        return replace(self, stations=tuple(stations))
+
+    def with_fleet(self, **changes: Any) -> "FactoryConfig":
+        return replace(self, fleet=replace(self.fleet, **changes))
 
     @property
     def horizon_min(self) -> float:
@@ -178,11 +281,11 @@ class FactoryConfig:
 
     @property
     def bottleneck_capacity_per_min(self) -> float:
-        return min(s.capacity_per_min for s in self.stations)
+        return min(self.station_capacity(s) for s in self.stations)
 
     @property
     def bottleneck_station(self) -> StationConfig:
-        return min(self.stations, key=lambda s: s.capacity_per_min)
+        return min(self.stations, key=self.station_capacity)
 
     @property
     def total_machines(self) -> int:
@@ -213,6 +316,8 @@ def _station_from_dict(d: dict[str, Any]) -> StationConfig:
     for attr in ("process_time_min", "mtbf_hours", "mttr_hours", "weibull_shape"):
         if getattr(station, attr) <= 0:
             raise ValueError(f"station {station.id}: {attr} must be > 0")
+    if station.units and len(station.units) != station.machines:
+        raise ValueError(f"station {station.id}: units must list exactly {station.machines} machines")
     if not 0 <= station.electrical_share <= 1:
         raise ValueError(f"station {station.id}: electrical_share must be between 0 and 1")
     return station
@@ -236,7 +341,14 @@ def config_from_dict(d: dict[str, Any]) -> FactoryConfig:
         raise ValueError(f"station_strategies refers to unknown stations: {sorted(unknown)}")
     costs = CostConfig(**d.pop("costs", {}))
     crew = CrewConfig(**d.pop("crew", {}))
-    return FactoryConfig(stations=stations, criticality=crit, maintenance=maint, costs=costs, crew=crew, **d)
+    fleet = FleetConfig(**d.pop("fleet", {}))
+    known = dict(fleet.models)
+    for st in stations:
+        for key in [u.model for u in st.units if u.model] + ([st.replace_with] if st.replace_with else []):
+            if key not in known:
+                raise ValueError(f"station {st.id}: unknown machine model {key!r}")
+    return FactoryConfig(stations=stations, criticality=crit, maintenance=maint, costs=costs, crew=crew,
+                         fleet=fleet, **d)
 
 
 def load_config(path: str | Path) -> FactoryConfig:

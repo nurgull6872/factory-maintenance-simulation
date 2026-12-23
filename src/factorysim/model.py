@@ -89,6 +89,8 @@ class Machine:
         self.station_index = station_index
         self.station: StationConfig = factory.config.stations[station_index]
         self.id = f"{self.station.id}-{number + 1}"
+        self.number = number
+        self.params = factory.config.machine_params(self.station, number)
         # Independent streams keep runs with different policies and strategies
         # comparable (common random numbers). Order matters: new streams go last.
         (self._fail_rng, self._repair_rng, self._proc_rng, self._sensor_rng, self._pm_rng,
@@ -108,7 +110,7 @@ class Machine:
     # ---- life cycle -------------------------------------------------------
     def _new_life(self) -> None:
         """Start a fresh life after a repair or PM: new failure time and PM trigger."""
-        hours = sample_weibull(self._fail_rng, self.station.mtbf_hours, self.station.weibull_shape)
+        hours = sample_weibull(self._fail_rng, self.params.mtbf_hours, self.station.weibull_shape)
         self._ttf = hours * MIN_PER_HOUR
         self._pm_left = self._sample_pm_trigger(self._ttf)
         self.pm_request = None
@@ -118,7 +120,7 @@ class Machine:
         m = self.factory.config.maintenance
         strategy = m.strategy_for(self.station.id)
         if strategy == "preventive":
-            return m.pm_interval_factor * self.station.mtbf_hours * MIN_PER_HOUR
+            return m.pm_interval_factor * self.params.mtbf_hours * MIN_PER_HOUR
         if strategy == "predictive":
             # observed health = true remaining share + error; request PM when observed < threshold
             error = float(self._sensor_rng.normal(0.0, m.prediction_error)) if m.prediction_error > 0 else 0.0
@@ -129,15 +131,15 @@ class Machine:
         return math.inf
 
     def _sample_repair(self) -> float:
-        hours = sample_lognormal(self._repair_rng, self.station.mttr_hours, self.station.repair_cv)
+        hours = sample_lognormal(self._repair_rng, self.params.mttr_hours, self.station.repair_cv)
         return hours * MIN_PER_HOUR
 
     def _sample_pm(self) -> float:
-        mean = self.factory.config.maintenance.pm_duration_factor * self.station.mttr_hours
+        mean = self.factory.config.maintenance.pm_duration_factor * self.params.mttr_hours
         return sample_lognormal(self._pm_rng, mean, self.station.repair_cv) * MIN_PER_HOUR
 
     def _sample_process(self) -> float:
-        return sample_lognormal(self._proc_rng, self.station.process_time_min, self.station.process_cv)
+        return sample_lognormal(self._proc_rng, self.params.process_time_min, self.station.process_cv)
 
     # ---- state bookkeeping ---------------------------------------------
     def set_state(self, new: str) -> None:
@@ -414,6 +416,13 @@ class Factory:
 
     def station_up_count(self, station_index: int) -> int:
         return sum(1 for m in self._by_station[station_index] if not m.is_down)
+
+    def station_up_capacity(self, station_index: int) -> float:
+        """Units per minute the station can make with the machines that are up."""
+        st = self.config.stations[station_index]
+        if not self.config.fleet.enabled or not st.units:
+            return self.station_up_count(station_index) / st.process_time_min
+        return sum(1.0 / m.params.process_time_min for m in self._by_station[station_index] if not m.is_down)
 
     # ---- run ---------------------------------------------------------------
     def _sample_output(self):

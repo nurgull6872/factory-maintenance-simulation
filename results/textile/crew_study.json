@@ -1,6 +1,6 @@
 {
   "config": "configs/textile.yaml",
-  "config_sha256": "a4fa2c12dacb6a1583bc202297da6b8847081670345fba26909d9f44801c7932",
+  "config_sha256": "2c204430908c4cc1d19ca46548da7c56a1108177be029de74fb37f7542f51822",
   "scenario": "Tekstil – Pamuklu Dokuma Hattı",
   "horizon_days": 30,
   "replications": 30,

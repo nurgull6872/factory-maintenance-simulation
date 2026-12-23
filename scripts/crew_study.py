@@ -10,7 +10,7 @@ Variants (all with the scenario's maintenance strategy, both dispatching rules):
                  untrained technician is tried and the one that lowers total cost most wins.
   hire           realistic crew plus one electrician on the night shift
 
-Writes results/crew_study.csv and results/crew_study.json for the dashboard.
+Writes results/<scenario>/crew_study.csv and .json for the dashboard.
 
     uv run python scripts/crew_study.py configs/textile.yaml --reps 30
 """
@@ -80,7 +80,7 @@ def main() -> None:
     ap.add_argument("config")
     ap.add_argument("--reps", type=int, default=30)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--out", default=str(ROOT / "results" / "crew_study"))
+    ap.add_argument("--out", default=None, help="default: results/<config name>/crew_study")
     args = ap.parse_args()
 
     cfg_path = Path(args.config)
@@ -100,7 +100,7 @@ def main() -> None:
             "elec_mean_wait_h", "mech_mean_wait_h", "bottleneck_mean_wait_h", "technician_utilization",
             "technicians_on_payroll", "duty_h", "trained_duty_h", "overtime_h", "travel_h",
             "downtime_cost", "labor_cost", "repair_parts_cost", "pm_parts_cost", "sensor_opex", "total_cost"]
-    out = Path(args.out)
+    out = Path(args.out) if args.out else ROOT / "results" / Path(args.config).stem / "crew_study"
     out.parent.mkdir(parents=True, exist_ok=True)
     df[keep].round(4).to_csv(out.with_suffix(".csv"), index=False)
     out.with_suffix(".json").write_text(json.dumps({

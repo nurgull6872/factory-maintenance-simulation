@@ -25,12 +25,21 @@
 #                     electronics-heavy machines (autoconer winding, air-jet looms).
 #   shifts            06-14 / 14-22 / 22-06; the night shift has one mechanic only.
 #   overtime_premium  Turkish Labour Law art. 41: overtime is paid at +50%.
+#
+# Machine fleet (engineering estimates; off by default like the crew)
+#   Each machine has a model and an age. A model scales the station's base MTBF,
+#   MTTR, speed and parts cost; age worsens them (compounded per year). New machine
+#   prices are not published by the makers (quotes only); the figures below are
+#   rough estimates anchored on public listings, in TRY at 51 TRY/USD, and the
+#   dashboard has a price multiplier.
+#   unit_margin 3,000 TRY/lot = bottleneck downtime cost (18,000 TRY/h) / 6 lots/h.
 
 name: "Tekstil – Pamuklu Dokuma Hattı"
 description: >
   İplikten kumaşa 8 istasyonlu seri hat. Paralel makineler ve ara stoklar var;
   2 kişilik bakım ekibi tüm hatta hizmet veriyor.
 unit_name: "parti"
+unit_margin: 3000
 currency: "TRY"
 horizon_days: 30
 technicians: 2
@@ -55,6 +64,27 @@ crew:
     - {name: Akşam, start_hour: 14, technicians: [mech, elec]}
     - {name: Gece, start_hour: 22, technicians: [mech]}
 
+fleet:
+  enabled: false
+  aging: {mtbf_loss_per_year: 0.015, mttr_gain_per_year: 0.01, parts_gain_per_year: 0.015}
+  models:
+    blowroom_old: {name: "Harman hattı, eski"}
+    blowroom_new: {name: "Harman hattı, yeni", mtbf_factor: 1.25, mttr_factor: 0.85, speed_factor: 1.1, parts_factor: 0.9, price: 22950000}  # ~450k USD
+    card_old: {name: "Tarak, eski"}
+    card_new: {name: "Tarak, yeni", mtbf_factor: 1.25, mttr_factor: 0.9, speed_factor: 1.1, parts_factor: 0.9, price: 6120000}          # ~120k USD
+    draw_old: {name: "Cer, eski"}
+    draw_new: {name: "Cer, yeni", mtbf_factor: 1.25, mttr_factor: 0.9, speed_factor: 1.1, parts_factor: 0.9, price: 3060000}            # ~60k USD
+    roving_old: {name: "Fitil, eski"}
+    roving_new: {name: "Fitil, yeni", mtbf_factor: 1.25, mttr_factor: 0.9, speed_factor: 1.1, parts_factor: 0.9, price: 12750000}      # ~250k USD
+    ring_old: {name: "Ring, eski"}
+    ring_new: {name: "Ring, yeni", mtbf_factor: 1.25, mttr_factor: 0.9, speed_factor: 1.1, parts_factor: 0.9, price: 15300000}         # ~300k USD
+    winder_old: {name: "Bobin, eski"}
+    winder_new: {name: "Bobin, yeni (otokoner)", mtbf_factor: 1.25, mttr_factor: 0.9, speed_factor: 1.1, parts_factor: 0.9, price: 17850000}  # ~350k USD
+    rapier: {name: "Kancalı tezgâh", mtbf_factor: 0.95, speed_factor: 0.9}
+    airjet: {name: "Hava jetli tezgâh", mtbf_factor: 1.15, mttr_factor: 0.9, speed_factor: 1.15, parts_factor: 1.1, price: 4590000}  # ~90k USD
+    jet_old: {name: "Jet boya, eski"}
+    jet_new: {name: "Jet boya, yeni", mtbf_factor: 1.25, mttr_factor: 0.9, speed_factor: 1.1, parts_factor: 0.9, price: 15300000}      # ~300k USD
+
 costs:
   sensor_capex_per_machine: 51000       # 1,000 USD
   sensor_opex_per_machine_month: 1275   # 25 USD
@@ -71,6 +101,9 @@ stations:
     repair_parts_cost: 18000
     position_m: 0
     electrical_share: 0.35
+    replace_with: blowroom_new
+    units:
+      - {model: blowroom_old, age: 14}
     buffer_after: 12
 
   - id: carding
@@ -84,6 +117,11 @@ stations:
     repair_parts_cost: 12000
     position_m: 40
     electrical_share: 0.35
+    replace_with: card_new
+    units:
+      - {model: card_new, age: 4}
+      - {model: card_old, age: 12}
+      - {model: card_old, age: 21}
     buffer_after: 12
 
   - id: drawing
@@ -97,6 +135,10 @@ stations:
     repair_parts_cost: 6000
     position_m: 80
     electrical_share: 0.4
+    replace_with: draw_new
+    units:
+      - {model: draw_old, age: 8}
+      - {model: draw_old, age: 16}
     buffer_after: 10
 
   - id: roving
@@ -110,6 +152,10 @@ stations:
     repair_parts_cost: 6000
     position_m: 110
     electrical_share: 0.35
+    replace_with: roving_new
+    units:
+      - {model: roving_old, age: 10}
+      - {model: roving_old, age: 19}
     buffer_after: 10
 
   - id: ring
@@ -123,6 +169,14 @@ stations:
     repair_parts_cost: 4000
     position_m: 160
     electrical_share: 0.25
+    replace_with: ring_new
+    units:
+      - {model: ring_new, age: 3}
+      - {model: ring_new, age: 6}
+      - {model: ring_old, age: 11}
+      - {model: ring_old, age: 15}
+      - {model: ring_old, age: 22}
+      - {model: ring_old, age: 25}
     buffer_after: 15
 
   - id: winding
@@ -136,6 +190,10 @@ stations:
     repair_parts_cost: 5000
     position_m: 230
     electrical_share: 0.5
+    replace_with: winder_new
+    units:
+      - {model: winder_new, age: 7}
+      - {model: winder_old, age: 18}
     buffer_after: 15
 
   - id: weaving
@@ -149,6 +207,16 @@ stations:
     repair_parts_cost: 9000
     position_m: 320
     electrical_share: 0.45
+    replace_with: airjet
+    units:
+      - {model: airjet, age: 2}
+      - {model: airjet, age: 4}
+      - {model: airjet, age: 5}
+      - {model: airjet, age: 6}
+      - {model: rapier, age: 15}
+      - {model: rapier, age: 18}
+      - {model: rapier, age: 21}
+      - {model: rapier, age: 24}
     buffer_after: 10
 
   - id: dyeing
@@ -162,3 +230,7 @@ stations:
     repair_parts_cost: 25000
     position_m: 420
     electrical_share: 0.4
+    replace_with: jet_new
+    units:
+      - {model: jet_old, age: 9}
+      - {model: jet_old, age: 20}
