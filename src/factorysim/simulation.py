@@ -20,6 +20,7 @@ class SimulationResult:
     machines: pd.DataFrame = field(repr=False)
     repairs: pd.DataFrame = field(repr=False)
     output: pd.DataFrame = field(repr=False)
+    pms: pd.DataFrame = field(repr=False, default_factory=pd.DataFrame)
 
 
 def run_simulation(config: FactoryConfig, policy: str, seed: int = 0) -> SimulationResult:
@@ -35,7 +36,7 @@ def _collect(factory: Factory, policy: str, seed: int) -> SimulationResult:
     machine_rows = []
     for m in factory.machines:
         hours = {s: m.time_in_state.get(s, 0.0) / MIN_PER_HOUR for s in STATES}
-        down_h = hours["waiting_repair"] + hours["in_repair"]
+        down_h = hours["waiting_repair"] + hours["in_repair"] + hours["in_pm"]
         machine_rows.append({
             "machine": m.id,
             "station": m.station.name,
@@ -44,6 +45,7 @@ def _collect(factory: Factory, policy: str, seed: int) -> SimulationResult:
             "down_h": down_h,
             "availability": 1.0 - down_h / horizon_h,
             "failures": m.failures,
+            "pms": m.pms,
             "units": m.units_done,
             "downtime_cost": down_h * m.station.downtime_cost_per_hour,
         })
@@ -63,7 +65,23 @@ def _collect(factory: Factory, policy: str, seed: int) -> SimulationResult:
             "repair_h": r.repair_minutes / MIN_PER_HOUR,
             **{f"dispatch_{k}": v for k, v in r.score_at_dispatch.items()},
         })
-    repairs = pd.DataFrame(repair_rows)
+    repairs = pd.DataFrame(repair_rows, columns=[
+        "machine", "station", "station_id", "technician", "requested_h", "start_h", "end_h", "wait_h", "repair_h",
+    ] if not repair_rows else None)
+
+    pms = pd.DataFrame([{
+        "machine": p.machine.id,
+        "station": p.machine.station.name,
+        "station_id": p.machine.station.id,
+        "technician": p.technician,
+        "requested_h": p.requested_at / MIN_PER_HOUR,
+        "start_h": p.started_at / MIN_PER_HOUR,
+        "end_h": p.finished_at / MIN_PER_HOUR,
+        "wait_h": (p.started_at - p.requested_at) / MIN_PER_HOUR,
+        "pm_h": p.pm_minutes / MIN_PER_HOUR,
+    } for p in factory.crew.completed_pm], columns=[
+        "machine", "station", "station_id", "technician", "requested_h", "start_h", "end_h", "wait_h", "pm_h",
+    ])
 
     output = (
         pd.DataFrame([(s.hour, s.finished) for s in factory.output_series], columns=["hour", "finished"])
@@ -92,9 +110,12 @@ def _collect(factory: Factory, policy: str, seed: int) -> SimulationResult:
             if len(repairs) and (repairs["station_id"] == bottleneck_id).any() else 0.0
         ),
         "technician_utilization": busy_h / (horizon_h * cfg.technicians),
+        "pms_completed": float(len(pms)),
+        "unplanned_downtime_h": float((machines["waiting_repair_h"] + machines["in_repair_h"]).sum()),
+        "planned_downtime_h": float(machines["in_pm_h"].sum()),
         "mean_availability": float(machines["availability"].mean()),
         "downtime_cost": downtime_cost,
         "labor_cost": labor_cost,
         "total_cost": downtime_cost + labor_cost,
     }
-    return SimulationResult(policy, seed, cfg, kpis, machines, repairs, output)
+    return SimulationResult(policy, seed, cfg, kpis, machines, repairs, output, pms)

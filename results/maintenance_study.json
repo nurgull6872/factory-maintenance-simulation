@@ -1,0 +1,10 @@
+{
+  "config": "configs/textile.yaml",
+  "config_sha256": "0e33250cd2fa294647d72c138259ec02fe6dac244c9ccd995cf064ee0fe43b0d",
+  "scenario": "Tekstil – Pamuklu Dokuma Hattı",
+  "technicians": 2,
+  "horizon_days": 30,
+  "replications": 30,
+  "base_seed": 0,
+  "generated": "2026-12-23"
+}

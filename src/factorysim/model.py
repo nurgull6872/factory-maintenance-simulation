@@ -1,4 +1,4 @@
-"""SimPy model of a serial production line with parallel machines and a repair crew.
+"""SimPy model of a serial production line with parallel machines and a maintenance crew.
 
 Layout
     [raw material] -> S0 -> B0 -> S1 -> B1 -> ... -> S(n-1) -> [finished goods]
@@ -8,10 +8,16 @@ input buffer, process it, and push it to the output buffer. Machines fail after
 a Weibull-distributed amount of *operating* time (they do not age while starved
 or blocked). A failed machine joins the repair queue; free technicians pick the
 next job using the dispatching policy.
+
+Planned maintenance (PM), when the strategy asks for it, is requested while the
+machine keeps running. Technicians do PM only when no repair is waiting. When a
+technician starts a PM the machine is interrupted, stops for the PM, and comes
+back as good as new, finishing the unit it was working on.
 """
 
 from __future__ import annotations
 
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -23,9 +29,21 @@ from .distributions import sample_lognormal, sample_weibull
 from .policies import Policy, RepairRequest
 
 MIN_PER_HOUR = 60.0
+EPS = 1e-9
 
-STATES = ("working", "starved", "blocked", "waiting_repair", "in_repair")
-DOWN_STATES = frozenset({"waiting_repair", "in_repair"})
+STATES = ("working", "starved", "blocked", "waiting_repair", "in_repair", "in_pm")
+DOWN_STATES = frozenset({"waiting_repair", "in_repair", "in_pm"})
+
+
+@dataclass
+class PMRequest:
+    machine: "Machine"
+    requested_at: float
+    pm_minutes: float
+    done: simpy.Event
+    started_at: float | None = None
+    finished_at: float | None = None
+    technician: int | None = None
 
 
 class Machine:
@@ -35,27 +53,50 @@ class Machine:
         self.station_index = station_index
         self.station: StationConfig = factory.config.stations[station_index]
         self.id = f"{self.station.id}-{number + 1}"
-        # Separate streams for failures, repairs and processing keep runs with
-        # different policies comparable (common random numbers).
-        self._fail_rng, self._repair_rng, self._proc_rng = rng.spawn(3)
+        # Independent streams keep runs with different policies and strategies
+        # comparable (common random numbers). Order matters: new streams go last.
+        self._fail_rng, self._repair_rng, self._proc_rng, self._sensor_rng, self._pm_rng = rng.spawn(5)
 
         self.state = "starved"
         self._state_since = 0.0
         self.time_in_state: dict[str, float] = defaultdict(float)
         self.failures = 0
+        self.pms = 0
         self.units_done = 0
-        self._ttf = self._sample_ttf()
+        self.pm_request: PMRequest | None = None
+        self._new_life()
 
-        self.env.process(self._run())
+        self.process = self.env.process(self._run())
 
-    # ---- sampling -------------------------------------------------------
-    def _sample_ttf(self) -> float:
+    # ---- life cycle -------------------------------------------------------
+    def _new_life(self) -> None:
+        """Start a fresh life after a repair or PM: new failure time and PM trigger."""
         hours = sample_weibull(self._fail_rng, self.station.mtbf_hours, self.station.weibull_shape)
-        return hours * MIN_PER_HOUR
+        self._ttf = hours * MIN_PER_HOUR
+        self._pm_left = self._sample_pm_trigger(self._ttf)
+        self.pm_request = None
+
+    def _sample_pm_trigger(self, ttf: float) -> float:
+        """Operating minutes from now until a PM is requested (inf = never)."""
+        m = self.factory.config.maintenance
+        if m.strategy == "preventive":
+            return m.pm_interval_factor * self.station.mtbf_hours * MIN_PER_HOUR
+        if m.strategy == "predictive":
+            # observed health = true remaining share + error; request PM when observed < threshold
+            error = float(self._sensor_rng.normal(0.0, m.prediction_error)) if m.prediction_error > 0 else 0.0
+            trigger_health = m.health_threshold - error
+            if trigger_health <= 0:
+                return math.inf        # the sensor misses it: the machine will fail first
+            return ttf * (1.0 - min(trigger_health, 1.0))
+        return math.inf
 
     def _sample_repair(self) -> float:
         hours = sample_lognormal(self._repair_rng, self.station.mttr_hours, self.station.repair_cv)
         return hours * MIN_PER_HOUR
+
+    def _sample_pm(self) -> float:
+        mean = self.factory.config.maintenance.pm_duration_factor * self.station.mttr_hours
+        return sample_lognormal(self._pm_rng, mean, self.station.repair_cv) * MIN_PER_HOUR
 
     def _sample_process(self) -> float:
         return sample_lognormal(self._proc_rng, self.station.process_time_min, self.station.process_cv)
@@ -81,51 +122,83 @@ class Machine:
         out = f.output_buffer(self.station_index)
         while True:
             if inp is not None:
-                self.set_state("starved")
-                yield inp.get(1)
+                yield from self._wait(inp.get(1), "starved")
 
-            self.set_state("working")
             remaining = self._sample_process()
-            while remaining > 0:
-                if self._ttf <= remaining:
-                    yield self.env.timeout(self._ttf)
-                    remaining -= self._ttf
+            while remaining > EPS:
+                self.set_state("working")
+                step = min(remaining, self._ttf, self._pm_left)
+                start = self.env.now
+                try:
+                    yield self.env.timeout(step)
+                    interrupted = None
+                except simpy.Interrupt as intr:
+                    interrupted = intr.cause
+                elapsed = self.env.now - start
+                remaining -= elapsed
+                self._ttf -= elapsed
+                self._pm_left -= elapsed
+
+                if interrupted is not None:
+                    yield from self._do_pm(interrupted)
+                elif self._ttf <= EPS:
                     yield from self._fail_and_wait()
-                    self.set_state("working")
-                    self._ttf = self._sample_ttf()
-                else:
-                    yield self.env.timeout(remaining)
-                    self._ttf -= remaining
-                    remaining = 0
+                elif self._pm_left <= EPS and self.pm_request is None:
+                    self.pm_request = f.crew.submit_pm(self, self._sample_pm())
+                    self._pm_left = math.inf
 
             if out is not None:
-                self.set_state("blocked")
-                yield out.put(1)
+                yield from self._wait(out.put(1), "blocked")
             else:
                 f.finished += 1
             self.units_done += 1
 
+    def _wait(self, event: simpy.Event, state: str):
+        """Wait for a buffer event; a PM that starts meanwhile is carried out, then waiting resumes."""
+        while True:
+            self.set_state(state)
+            try:
+                yield event
+                return
+            except simpy.Interrupt as intr:
+                yield from self._do_pm(intr.cause)
+
+    def _do_pm(self, req: PMRequest):
+        self.set_state("in_pm")
+        self.pms += 1
+        yield req.done
+        self._new_life()
+
     def _fail_and_wait(self):
         self.failures += 1
         self.set_state("waiting_repair")
+        if self.pm_request is not None:          # too late: the repair renews the machine anyway
+            self.factory.crew.cancel_pm(self.pm_request)
         req = self.factory.crew.submit(self, self._sample_repair())
         yield req.done
+        self._new_life()
 
 
 class RepairCrew:
-    """Technicians that pull jobs from a shared queue using a dispatching policy."""
+    """Technicians share one job pool: repairs first (by policy), planned maintenance when idle."""
 
     def __init__(self, factory: "Factory", size: int, policy: Policy):
         self.factory = factory
         self.env = factory.env
         self.policy = policy
         self.pending: list[RepairRequest] = []
+        self.pending_pm: list[PMRequest] = []
         self.completed: list[RepairRequest] = []
+        self.completed_pm: list[PMRequest] = []
         self.busy_minutes = [0.0] * size
         self._seq = 0
         self._wakeup = self.env.event()
         for tech in range(size):
             self.env.process(self._technician(tech))
+
+    def _notify(self) -> None:
+        if not self._wakeup.triggered:
+            self._wakeup.succeed()
 
     def submit(self, machine: Machine, repair_minutes: float) -> RepairRequest:
         req = RepairRequest(
@@ -137,27 +210,52 @@ class RepairCrew:
         )
         self._seq += 1
         self.pending.append(req)
-        if not self._wakeup.triggered:
-            self._wakeup.succeed()
+        self._notify()
         return req
+
+    def submit_pm(self, machine: Machine, pm_minutes: float) -> PMRequest:
+        req = PMRequest(machine=machine, requested_at=self.env.now, pm_minutes=pm_minutes, done=self.env.event())
+        self.pending_pm.append(req)
+        self._notify()
+        return req
+
+    def cancel_pm(self, req: PMRequest) -> None:
+        if req in self.pending_pm:
+            self.pending_pm.remove(req)
 
     def _technician(self, tech: int):
         while True:
-            while not self.pending:
+            while not self.pending and not self.pending_pm:
                 if self._wakeup.triggered:
                     self._wakeup = self.env.event()
                 yield self._wakeup
-            req = self.policy.select(self.pending, self.factory)
-            req.score_at_dispatch = self.policy.explain(req, self.factory)
-            self.pending.remove(req)
-            req.technician = tech
-            req.started_at = self.env.now
-            req.machine.set_state("in_repair")
-            yield self.env.timeout(req.repair_minutes)
-            req.finished_at = self.env.now
-            self.busy_minutes[tech] += req.repair_minutes
-            self.completed.append(req)
-            req.done.succeed()
+
+            if self.pending:
+                req = self.policy.select(self.pending, self.factory)
+                req.score_at_dispatch = self.policy.explain(req, self.factory)
+                self.pending.remove(req)
+                req.technician = tech
+                req.started_at = self.env.now
+                req.machine.set_state("in_repair")
+                yield self.env.timeout(req.repair_minutes)
+                req.finished_at = self.env.now
+                self.busy_minutes[tech] += req.repair_minutes
+                self.completed.append(req)
+                req.done.succeed()
+                continue
+
+            pm = self.pending_pm.pop(0)              # oldest request first
+            machine = pm.machine
+            if machine.is_down or machine.pm_request is not pm:
+                continue                             # machine failed in the meantime
+            pm.technician = tech
+            pm.started_at = self.env.now
+            machine.process.interrupt(pm)
+            yield self.env.timeout(pm.pm_minutes)
+            pm.finished_at = self.env.now
+            self.busy_minutes[tech] += pm.pm_minutes
+            self.completed_pm.append(pm)
+            pm.done.succeed()
 
 
 @dataclass

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +39,37 @@ class CriticalityConfig:
     urgency_floor: float = 0.5  # urgency when neighbouring buffers are comfortable
 
 
+STRATEGIES = ("reactive", "preventive", "predictive")
+
+
+@dataclass(frozen=True)
+class MaintenanceConfig:
+    """Planned-maintenance strategy. A planned maintenance (PM) renews the machine like a repair.
+
+    reactive    no planned maintenance; machines are only repaired after failing.
+    preventive  PM after `pm_interval_factor` x MTBF hours of operation, regardless of condition.
+    predictive  a sensor estimates the remaining-life share; PM when the estimate drops below
+                `health_threshold`. The estimate is off by a normal error with standard deviation
+                `prediction_error` (share of the life), drawn once per life.
+    """
+
+    strategy: str = "reactive"
+    pm_interval_factor: float = 0.6
+    health_threshold: float = 0.25
+    prediction_error: float = 0.10
+    pm_duration_factor: float = 0.4   # PM duration as a share of the station's MTTR
+
+    def __post_init__(self):
+        if self.strategy not in STRATEGIES:
+            raise ValueError(f"maintenance.strategy must be one of {STRATEGIES}")
+        if self.pm_interval_factor <= 0 or self.pm_duration_factor <= 0:
+            raise ValueError("pm_interval_factor and pm_duration_factor must be > 0")
+        if not 0 < self.health_threshold < 1:
+            raise ValueError("health_threshold must be between 0 and 1")
+        if self.prediction_error < 0:
+            raise ValueError("prediction_error must be >= 0")
+
+
 @dataclass(frozen=True)
 class FactoryConfig:
     name: str
@@ -51,6 +82,7 @@ class FactoryConfig:
     currency: str = "TRY"
     description: str = ""
     criticality: CriticalityConfig = field(default_factory=CriticalityConfig)
+    maintenance: MaintenanceConfig = field(default_factory=MaintenanceConfig)
 
     @property
     def horizon_min(self) -> float:
@@ -70,9 +102,11 @@ class FactoryConfig:
 
     def with_overrides(self, **changes: Any) -> "FactoryConfig":
         """Return a copy with top-level fields replaced (e.g. technicians=3)."""
-        from dataclasses import replace
-
         return replace(self, **changes)
+
+    def with_maintenance(self, **changes: Any) -> "FactoryConfig":
+        """Return a copy with maintenance fields replaced (e.g. strategy="predictive")."""
+        return replace(self, maintenance=replace(self.maintenance, **changes))
 
 
 def _station_from_dict(d: dict[str, Any]) -> StationConfig:
@@ -97,7 +131,8 @@ def config_from_dict(d: dict[str, Any]) -> FactoryConfig:
         if s.buffer_after is None or s.buffer_after < 1:
             raise ValueError(f"station {s.id}: buffer_after must be >= 1 (only the last station may omit it)")
     crit = CriticalityConfig(**d.pop("criticality", {}))
-    return FactoryConfig(stations=stations, criticality=crit, **d)
+    maint = MaintenanceConfig(**d.pop("maintenance", {}))
+    return FactoryConfig(stations=stations, criticality=crit, maintenance=maint, **d)
 
 
 def load_config(path: str | Path) -> FactoryConfig:

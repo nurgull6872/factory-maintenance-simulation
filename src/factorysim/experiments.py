@@ -30,10 +30,12 @@ def t_critical(df: int) -> float:
     return _T95[max(candidates)] if df <= 30 else 1.96
 
 
-def _run_one(args: tuple[FactoryConfig, str, int]) -> dict:
-    cfg, policy, seed = args
+def _run_one(args: tuple) -> dict:
+    cfg, policy, seed, *tag = args
     r = run_simulation(cfg, policy, seed)
     row = {"policy": policy, "replication": seed, "technicians": cfg.technicians, **r.kpis}
+    if tag:
+        row["variant"] = tag[0]
     # mean wait for a technician per station, so the trade-off is visible per station
     waits = r.repairs.groupby("station_id")["wait_h"].mean() if len(r.repairs) else {}
     for s in cfg.stations:
@@ -73,6 +75,24 @@ def sweep_technicians(
     return _execute(jobs, workers, progress)
 
 
+def run_variants(
+    variants: dict[str, FactoryConfig],
+    policies: Iterable[str],
+    replications: int,
+    base_seed: int = 0,
+    workers: int | None = None,
+    progress: Callable[[float], None] | None = None,
+) -> pd.DataFrame:
+    """Run several configurations (e.g. maintenance strategies) on the same seeds.
+
+    One row per (variant, policy, replication); `variant` holds the dict key.
+    """
+    policies = list(policies)
+    jobs = [(cfg, p, base_seed + k, name) for name, cfg in variants.items()
+            for k in range(replications) for p in policies]
+    return _execute(jobs, workers, progress)
+
+
 def _execute(jobs, workers, progress) -> pd.DataFrame:
     rows = []
     if workers == 1:
@@ -106,14 +126,15 @@ def summarize(df: pd.DataFrame, metrics: Iterable[str], by: str | list[str] = "p
 
 
 def paired_difference(
-    df: pd.DataFrame, metric: str, treatment: str, baseline: str, higher_is_better: bool = True
+    df: pd.DataFrame, metric: str, treatment: str, baseline: str, higher_is_better: bool = True,
+    col: str = "policy",
 ) -> dict[str, float]:
     """Paired treatment-minus-baseline difference over common-seed replications.
 
     `treatment_better_share` is the share of replications where the treatment
     beat the baseline, honouring the metric's direction.
     """
-    wide = df.pivot_table(index="replication", columns="policy", values=metric)
+    wide = df.pivot_table(index="replication", columns=col, values=metric)
     diff = (wide[treatment] - wide[baseline]).dropna()
     n = len(diff)
     mean = float(diff.mean())

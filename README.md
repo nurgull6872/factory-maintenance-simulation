@@ -67,6 +67,35 @@ sample: 100 machines, 4 components, one year of failures and replacements
 - Only the *shape* is transferred. MTBF levels, repair times and costs stay textile-specific engineering
   estimates, because the reference data is neither textile nor contains repair durations.
 
+### Maintenance strategy: wait for failures or maintain ahead?
+
+Planned maintenance (PM) renews a machine like a repair, but it is scheduled. Technicians do PM only when
+no repair is waiting, and the machine stops while it is maintained. Three strategies, 30 paired
+replications, criticality dispatching ([`scripts/maintenance_study.py`](scripts/maintenance_study.py)):
+
+| Strategy | Output (lots) | Total cost (TRY) | Failures |
+|---|---:|---:|---:|
+| Reactive (repair after failure) | 3,797 | 8.40 M | 443 |
+| Preventive, every 0.8 × MTBF of operation (best interval) | 3,896 (**+2.6%**) | 6.89 M (**−17.9%**) | 255 |
+| Preventive, every 0.3 × MTBF (too often) | 3,747 (−1.3%) | 9.59 M (**+14.2%**) | 92 |
+| Predictive, sensor error ±20% of life | 4,038 (**+6.4%**) | 4.75 M (**−43.5%**) | 49 |
+| Predictive, perfect sensor (upper bound) | 4,129 (+8.7%) | 3.34 M (−60.2%) | 1 |
+
+![Maintenance strategy](docs/img/maintenance.png)
+
+What the study shows:
+- **The interval matters.** Maintaining too often is worse than not maintaining at all: machines stop
+  needlessly and the crew climbs to 87% utilization. The cost curve over the interval is U-shaped.
+- **Sensor quality has a measurable value.** Output and cost degrade smoothly as the remaining-life
+  estimate gets noisier; even a ±40% sensor still beats the best fixed interval.
+- **Prioritization and prediction are substitutes.** The criticality rule adds +50 lots under reactive
+  maintenance, +12 under preventive, and nothing measurable under predictive (+0.5, CI includes 0),
+  because there are too few failures left to compete for technicians.
+- **The key assumption is that a planned stop is shorter than a repair** (here 40% of the repair time;
+  parts and plan are ready). With PM at 70% of the repair time, the fixed interval loses to reactive
+  (8.67 M vs 8.40 M) while predictive still wins (7.03 M). At 100% both lose. The dashboard lets you
+  change this assumption.
+
 ### How it works
 
 **Model** ([`src/factorysim/model.py`](src/factorysim/model.py))
@@ -97,6 +126,7 @@ score = downtime_cost_per_hour × line_impact × urgency / expected_repair_hours
 uv sync                                                   # Python 3.12 + dependencies
 uv run streamlit run app/streamlit_app.py                 # interactive dashboard
 uv run python scripts/run_experiment.py configs/textile.yaml --reps 30   # reproduce the tables above
+uv run python scripts/maintenance_study.py configs/textile.yaml --reps 30 # maintenance strategy study
 uv run pytest                                             # tests
 
 # calibration notebook
@@ -129,7 +159,8 @@ src/factorysim/   simulation engine (config, model, policies, KPIs, experiments,
 notebooks/        calibration analysis (renders on GitHub)
 app/              Streamlit dashboard and Plotly charts
 configs/          factory scenarios (YAML)
-scripts/          experiment runner, data download
+scripts/          experiment runners, data download
+results/          precomputed maintenance study read by the dashboard
 tests/            pytest suite
 ```
 
@@ -138,8 +169,8 @@ tests/            pytest suite
 - [x] Failure-time distribution calibrated on public maintenance data (Weibull shape).
 - [ ] MTBF levels, repair times and costs are still engineering estimates; a plant's own logs would
       replace them through the same notebook.
-- [ ] Only corrective maintenance today. **Next:** preventive (time-based) and predictive
-      (condition-based) maintenance, and a comparison of the strategies.
+- [x] Preventive (time-based) and predictive (sensor-based) maintenance, with interval and sensor-quality sweeps.
+- [ ] Planned-maintenance parts cost and sensor investment cost are not modelled yet.
 - [ ] No travel time or skill differences between technicians.
 - [ ] Second scenario (e.g. automotive assembly) to show the engine is sector-agnostic.
 
@@ -193,6 +224,28 @@ geliyor: 100 makine, 4 bileşen, bir yıllık arıza ve değişim kaydı.
 - Veriden yalnızca dağılımın *şekli* aktarılıyor. MTBF, tamir süresi ve maliyetler tekstile özgü
   mühendislik tahminleri olarak kalıyor.
 
+### Bakım stratejisi: arızayı beklemek mi, önceden bakım yapmak mı?
+
+Planlı bakım makineyi tamir gibi yeniler, ama planlıdır. Teknisyenler planlı bakıma yalnızca bekleyen arıza
+yokken gider; bakım sırasında makine durur. 30 eşleştirilmiş tekrar, kritiklik kuralı:
+
+| Strateji | Üretim (parti) | Toplam maliyet (TRY) | Arıza |
+|---|---:|---:|---:|
+| Reaktif (arıza sonrası tamir) | 3.797 | 8,40 M | 443 |
+| Periyodik, her 0,8 × MTBF çalışmada (en iyi aralık) | 3.896 (**+%2,6**) | 6,89 M (**−%17,9**) | 255 |
+| Periyodik, her 0,3 × MTBF (çok sık) | 3.747 (−%1,3) | 9,59 M (**+%14,2**) | 92 |
+| Kestirimci, sensör hatası ±%20 | 4.038 (**+%6,4**) | 4,75 M (**−%43,5**) | 49 |
+| Kestirimci, mükemmel sensör (üst sınır) | 4.129 (+%8,7) | 3,34 M (−%60,2) | 1 |
+
+- **Aralık önemli:** çok sık bakım, hiç bakım yapmamaktan kötü. Maliyet eğrisi U şeklinde.
+- **Sensör kalitesinin ölçülebilir bir değeri var:** tahmin hatası arttıkça kazanç düzgün biçimde azalıyor;
+  ±%40 hatalı bir sensör bile en iyi periyodik bakımı geçiyor.
+- **Önceliklendirme ve kestirim birbirinin yerine geçiyor:** kritiklik kuralı reaktif bakımda +50 parti,
+  periyodikte +12, kestirimcide ölçülebilir bir şey katmıyor; ekibi sıkıştıracak kadar arıza kalmıyor.
+- **Ana varsayım, planlı duruşun tamirden kısa olması** (burada tamirin %40'ı). Planlı bakım tamirin %70'i
+  kadar sürerse periyodik bakım reaktiften pahalıya gelir (8,67 M'ye karşı 8,40 M), kestirimci yine kazandırır
+  (7,03 M). %100'de ikisi de kaybeder. Bu varsayım panodan değiştirilebilir.
+
 ### Kritiklik skoru
 
 ```
@@ -221,7 +274,7 @@ uv run pytest
 - [x] Arıza süresi dağılımı açık bakım verisiyle kalibre edildi (Weibull şekli).
 - [ ] MTBF, tamir süresi ve maliyetler hâlâ tahmin; bir tesisin kendi kayıtları aynı notebook ile
       bunların yerine konabilir.
-- [ ] Şu an yalnızca arıza sonrası tamir modelleniyor. **Sıradaki adım:** önleyici ve kestirimci bakım,
-      strateji karşılaştırması.
+- [x] Periyodik ve kestirimci bakım; bakım aralığı ve sensör kalitesi taramalarıyla.
+- [ ] Planlı bakım parça maliyeti ve sensör yatırım maliyeti henüz modellenmedi.
 - [ ] Teknisyenler arasında yol süresi ve yetkinlik farkı yok.
 - [ ] Motorun sektörden bağımsız olduğunu göstermek için ikinci bir senaryo (ör. otomotiv montaj).

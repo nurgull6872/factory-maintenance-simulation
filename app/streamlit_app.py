@@ -13,9 +13,14 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 import yaml  # noqa: E402
 
+import json  # noqa: E402
+
 import charts  # noqa: E402
 from factorysim import FactoryConfig, config_from_dict, run_simulation  # noqa: E402
-from factorysim.experiments import paired_difference, run_replications, summarize, sweep_technicians  # noqa: E402
+from factorysim.config import STRATEGIES  # noqa: E402
+from factorysim.experiments import (  # noqa: E402
+    paired_difference, run_replications, run_variants, summarize, sweep_technicians,
+)
 
 BASELINE, TREATMENT = "FIFO", "Kritiklik"
 POLICY_ORDER = [BASELINE, TREATMENT]
@@ -23,24 +28,44 @@ POLICY_ORDER = [BASELINE, TREATMENT]
 st.set_page_config(page_title="Fabrika Bakım Simülasyonu", page_icon="🏭", layout="wide")
 
 
+MAINT_KEYS = ("strategy", "pm_interval_factor", "health_threshold", "prediction_error", "pm_duration_factor")
+STUDY = ROOT / "results" / "maintenance_study"
+
+
 # ---- data access (cached) -------------------------------------------------------------
-def build_config(yaml_text: str, technicians: int, days: int) -> FactoryConfig:
-    return config_from_dict(yaml.safe_load(yaml_text)).with_overrides(technicians=technicians, horizon_days=days)
+def build_config(yaml_text: str, technicians: int, days: int, maint: tuple | None = None) -> FactoryConfig:
+    cfg = config_from_dict(yaml.safe_load(yaml_text)).with_overrides(technicians=technicians, horizon_days=days)
+    return cfg.with_maintenance(**dict(zip(MAINT_KEYS, maint))) if maint else cfg
 
 
 @st.cache_data(show_spinner=False)
-def cached_replications(yaml_text: str, technicians: int, days: int, reps: int, seed: int) -> pd.DataFrame:
-    return run_replications(build_config(yaml_text, technicians, days), POLICY_ORDER, reps, seed, workers=1)
+def cached_replications(yaml_text: str, technicians: int, days: int, reps: int, seed: int, maint: tuple) -> pd.DataFrame:
+    return run_replications(build_config(yaml_text, technicians, days, maint), POLICY_ORDER, reps, seed, workers=1)
 
 
 @st.cache_data(show_spinner=False)
-def cached_single(yaml_text: str, technicians: int, days: int, policy: str, seed: int):
-    return run_simulation(build_config(yaml_text, technicians, days), policy, seed)
+def cached_single(yaml_text: str, technicians: int, days: int, policy: str, seed: int, maint: tuple):
+    return run_simulation(build_config(yaml_text, technicians, days, maint), policy, seed)
 
 
 @st.cache_data(show_spinner=False)
-def cached_sweep(yaml_text: str, days: int, counts: tuple[int, ...], reps: int, seed: int) -> pd.DataFrame:
-    return sweep_technicians(build_config(yaml_text, 1, days), POLICY_ORDER, counts, reps, seed, workers=1)
+def cached_sweep(yaml_text: str, days: int, counts: tuple[int, ...], reps: int, seed: int, maint: tuple) -> pd.DataFrame:
+    return sweep_technicians(build_config(yaml_text, 1, days, maint), POLICY_ORDER, counts, reps, seed, workers=1)
+
+
+@st.cache_data(show_spinner=False)
+def cached_strategy_vs_reactive(yaml_text: str, technicians: int, days: int, reps: int, seed: int,
+                                maint: tuple) -> pd.DataFrame:
+    base = build_config(yaml_text, technicians, days)
+    chosen = build_config(yaml_text, technicians, days, maint)
+    return run_variants({"reactive": base, "chosen": chosen}, [TREATMENT], reps, seed, workers=1)
+
+
+@st.cache_data(show_spinner=False)
+def load_study() -> tuple[pd.DataFrame, dict] | None:
+    if not STUDY.with_suffix(".csv").exists():
+        return None
+    return pd.read_csv(STUDY.with_suffix(".csv")), json.loads(STUDY.with_suffix(".json").read_text(encoding="utf-8"))
 
 
 def fmt_money(x: float, currency: str) -> str:
@@ -83,7 +108,31 @@ with st.sidebar:
         "Fark yalnızca bakım önceliklendirmesinden gelir."
     )
 
-cfg = build_config(yaml_text, technicians, days)
+    st.header("Bakım stratejisi")
+    m0 = base_cfg.maintenance
+    strategy = st.radio(
+        "Strateji", STRATEGIES, index=STRATEGIES.index(m0.strategy),
+        format_func={"reactive": "Reaktif (yalnızca arıza sonrası tamir)",
+                     "preventive": "Periyodik (her X çalışma saatinde)",
+                     "predictive": "Kestirimci (sensöre göre)"}.get,
+    )
+    k, thr, err = m0.pm_interval_factor, m0.health_threshold, m0.prediction_error
+    if strategy == "preventive":
+        k = st.select_slider("Bakım aralığı (× MTBF)", [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.2, 1.5], value=0.8,
+                             help="0,8 = makine ortalama arıza süresinin %80'i kadar çalışınca bakıma alınır.")
+    elif strategy == "predictive":
+        thr = st.select_slider("Bakım eşiği (tahmini kalan ömür)", [0.1, 0.2, 0.3], value=0.2,
+                               format_func=lambda v: f"%{v * 100:.0f}")
+        err = st.select_slider("Sensör tahmin hatası (±)", [0.0, 0.1, 0.2, 0.3, 0.4], value=0.2,
+                               format_func=lambda v: f"%{v * 100:.0f}")
+    pm_dur = m0.pm_duration_factor
+    if strategy != "reactive":
+        pm_dur = st.select_slider("Planlı bakım süresi (tamir süresine göre)", [0.2, 0.3, 0.4, 0.5, 0.7, 1.0],
+                                  value=m0.pm_duration_factor, format_func=lambda v: f"%{v * 100:.0f}",
+                                  help="Planlı bakımda parça ve plan hazır olduğu için genelde tamirden kısa sürer.")
+    maint = (strategy, k, thr, err, pm_dur)
+
+cfg = build_config(yaml_text, technicians, days, maint)
 unit = cfg.unit_name
 station_names = [s.name for s in cfg.stations]
 
@@ -91,16 +140,16 @@ station_names = [s.name for s in cfg.stations]
 st.title("🏭 Fabrika Bakım Önceliklendirme Simülasyonu")
 st.markdown(
     f"**{cfg.name}**: {len(cfg.stations)} istasyon, {cfg.total_machines} makine, "
-    f"**{cfg.technicians} teknisyen**, {days} gün. "
+    f"**{cfg.technicians} teknisyen**, {days} gün, **{charts.STRATEGY_LABELS[strategy].lower()} bakım**. "
     "Aynı anda birden fazla makine arızalandığında bakım ekibi önce hangisine gitmeli? "
     f"**{BASELINE}** (ilk bozulan önce) ile **{TREATMENT} skoru** (o anki hat etkisine göre) karşılaştırılıyor."
 )
 
 with st.spinner(f"{reps} tekrar × 2 kural simüle ediliyor..."):
-    df = cached_replications(yaml_text, technicians, days, reps, int(seed))
+    df = cached_replications(yaml_text, technicians, days, reps, int(seed), maint)
 
-tab_results, tab_line, tab_run, tab_whatif, tab_method = st.tabs(
-    ["📊 Sonuçlar", "🏭 Hat yapısı", "🔍 Tek koşu detayı", "👷 Teknisyen sayısı", "ℹ️ Yöntem"]
+tab_results, tab_maint, tab_line, tab_run, tab_whatif, tab_method = st.tabs(
+    ["📊 Sonuçlar", "🛠️ Bakım stratejisi", "🏭 Hat yapısı", "🔍 Tek koşu detayı", "👷 Teknisyen sayısı", "ℹ️ Yöntem"]
 )
 
 # ---- results ---------------------------------------------------------------------------------------
@@ -161,6 +210,134 @@ with tab_results:
         st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
         st.dataframe(df, hide_index=True, width="stretch")
 
+# ---- maintenance strategy -------------------------------------------------------------------------
+with tab_maint:
+    st.markdown(
+        "**Arızayı beklemek mi, önceden bakım yapmak mı?** Analiz, reaktif bakımı, farklı aralıklarla "
+        "periyodik bakımı ve farklı sensör kalitelerinde kestirimci bakımı karşılaştırıyor. Planlı bakım "
+        "makineyi yeniler; teknisyenler planlı bakıma yalnızca bekleyen arıza yokken gider."
+    )
+    study = load_study()
+    if study is None:
+        st.warning("Hazır analiz bulunamadı. `uv run python scripts/maintenance_study.py configs/textile.yaml` çalıştırın.")
+    else:
+        sdf, meta = study
+        st.caption(
+            f"Hazır analiz: {meta['scenario']}, {meta['technicians']} teknisyen, {meta['horizon_days']:g} gün, "
+            f"{meta['replications']} tekrar × 2 kural, tüm stratejiler aynı arıza senaryolarıyla ({meta['generated']}). "
+            "Kenar çubuğundaki ayarlardan bağımsızdır; kendi ayarınızı sayfanın altında canlı deneyebilirsiniz."
+        )
+        c1, c2, c3 = st.columns(3)
+        study_policy = c1.radio("Öncelik kuralı", POLICY_ORDER, index=1, horizontal=True, key="study_policy")
+        err_sel = c2.select_slider("Kestirimci: sensör hatası", [0.0, 0.1, 0.2, 0.3, 0.4], value=0.2,
+                                   format_func=lambda v: f"±%{v * 100:.0f}", key="study_err")
+        metric_sel = c3.radio("Grafiklerde", ["total_cost", "throughput"], horizontal=True, key="study_metric",
+                              format_func={"total_cost": "Toplam maliyet", "throughput": "Üretim"}.get)
+
+        base = sdf[(sdf["policy"] == study_policy) & (sdf["pm_duration_factor"] == 0.4)]
+        mets = ["throughput", "total_cost", "failures", "unplanned_downtime_h", "planned_downtime_h",
+                "technician_utilization"]
+        summ = summarize(base, mets, by="variant").set_index("variant").join(
+            base.drop_duplicates("variant").set_index("variant")[
+                ["strategy", "pm_interval_factor", "health_threshold", "prediction_error"]])
+        reactive = summ.loc["reactive"]
+        prev = summ[summ["strategy"] == "preventive"]
+        best_prev = prev["total_cost_mean"].idxmin()
+        pred = summ[summ["strategy"] == "predictive"]
+        best_pred_by_err = pred.loc[pred.groupby("prediction_error")["total_cost_mean"].idxmin()]
+        best_pred = best_pred_by_err[best_pred_by_err["prediction_error"] == err_sel].index[0]
+
+        picks = [
+            ("Reaktif", "reactive", "Yalnızca arıza sonrası tamir"),
+            ("Periyodik", best_prev, f"En iyi aralık: {summ.loc[best_prev, 'pm_interval_factor']:g} × MTBF"),
+            ("Kestirimci", best_pred, f"Sensör hatası ±%{err_sel * 100:.0f}, "
+                                      f"en iyi eşik %{summ.loc[best_pred, 'health_threshold'] * 100:.0f}"),
+        ]
+        for col, (name, v, note) in zip(st.columns(3), picks):
+            r = summ.loc[v]
+            col.markdown(f"#### {name}")
+            col.caption(note)
+            first = v == "reactive"
+            ref = dict(delta="referans", delta_color="off", delta_arrow="off")
+            col.metric(f"Üretim ({unit})", fmt_num(r["throughput_mean"]),
+                       **(ref if first else dict(delta=f"{fmt_pct(100 * (r['throughput_mean'] / reactive['throughput_mean'] - 1))} vs reaktif")))
+            col.metric("Toplam maliyet", fmt_money(r["total_cost_mean"], cfg.currency),
+                       **(ref if first else dict(delta=f"{fmt_pct(100 * (r['total_cost_mean'] / reactive['total_cost_mean'] - 1))} vs reaktif",
+                                                 delta_color="inverse")))
+            col.metric("Arıza sayısı", fmt_num(r["failures_mean"]),
+                       **(ref if first else dict(delta=f"{fmt_pct(100 * (r['failures_mean'] / reactive['failures_mean'] - 1), 0)} vs reaktif",
+                                                 delta_color="inverse")))
+
+        dp = paired_difference(base, "total_cost", best_pred, "reactive", higher_is_better=False, col="variant")
+        st.info(
+            f"Kestirimci bakım (±%{err_sel * 100:.0f} sensör hatasıyla) toplam maliyeti tekrarların "
+            f"**%{dp['treatment_better_share'] * 100:.0f}**'inde reaktif bakımın altına indirdi. "
+            "Periyodik bakımda aralığı doğru seçmek kritik: çok sık bakım, makineleri gereksiz durdurup ekibi "
+            "meşgul ederek reaktif bakımdan bile pahalıya gelir."
+        )
+
+        label = {"total_cost": f"Toplam maliyet ({cfg.currency})", "throughput": f"Üretim ({unit})"}[metric_sel]
+        left, right = st.columns(2)
+        left.plotly_chart(charts.interval_curve(prev.reset_index(), metric_sel, label, reactive[f"{metric_sel}_mean"],
+                                                summ.loc[best_prev, "pm_interval_factor"]), width="stretch")
+        right.plotly_chart(charts.sensor_curve(best_pred_by_err.reset_index(), metric_sel, label,
+                                               reactive[f"{metric_sel}_mean"], summ.loc[best_prev, f"{metric_sel}_mean"]),
+                           width="stretch")
+
+        left, right = st.columns(2)
+        left.plotly_chart(charts.downtime_breakdown([
+            {"name": name, "unplanned": summ.loc[v, "unplanned_downtime_h_mean"],
+             "planned": summ.loc[v, "planned_downtime_h_mean"]} for name, v, _ in picks]), width="stretch")
+        gains = []
+        for name, v, _ in picks:
+            d = paired_difference(sdf[sdf["variant"] == v], "throughput", TREATMENT, BASELINE)
+            gains.append({"name": name, "strategy": summ.loc[v, "strategy"], "diff": d["diff_mean"],
+                          "lo": d["diff_ci_low"], "hi": d["diff_ci_high"],
+                          "util": summ.loc[v, "technician_utilization_mean"]})
+        right.plotly_chart(charts.policy_gain_by_strategy(gains, unit), width="stretch")
+        st.caption(
+            "Sağdaki grafik: kestirimci bakım arızaları azalttıkça ekip sıkışmıyor ve hangi makineye önce "
+            "gidileceği sorusu önemini yitiriyor. Önceliklendirme, ekibin kıt olduğu durumlarda değerli."
+        )
+
+        st.markdown("##### Varsayım kontrolü: planlı bakım ne kadar sürüyor?")
+        chk = sdf[(sdf["policy"] == study_policy) & (
+            ((sdf["strategy"] == "preventive") & (sdf["pm_interval_factor"] == 0.8)) |
+            ((sdf["strategy"] == "predictive") & (sdf["health_threshold"] == 0.2) & (sdf["prediction_error"] == 0.2))
+        )]
+        piv = chk.groupby(["strategy", "pm_duration_factor"])["total_cost"].mean().unstack("pm_duration_factor")
+        table = pd.DataFrame({
+            "Strateji": ["Periyodik (0,8 × MTBF)", "Kestirimci (eşik %20, hata ±%20)"],
+            **{f"Bakım = tamirin %{int(f * 100)}'i": [fmt_money(piv.loc["preventive", f], cfg.currency),
+                                                      fmt_money(piv.loc["predictive", f], cfg.currency)]
+               for f in piv.columns},
+        })
+        st.dataframe(table, hide_index=True, width="stretch")
+        st.caption(
+            f"Karşılaştırma: reaktif bakımın toplam maliyeti {fmt_money(reactive['total_cost_mean'], cfg.currency)}. "
+            "Planlı bakım, arıza tamiri kadar uzun sürüyorsa avantajı kaybolur. Kazanç; parçanın, planın ve "
+            "ekibin önceden hazır olmasından geliyor."
+        )
+
+    st.divider()
+    st.subheader("Kendi ayarınızı deneyin")
+    if strategy == "reactive":
+        st.info("Kenar çubuğundaki **Bakım stratejisi** bölümünden periyodik veya kestirimci bakımı seçin; "
+                "seçiminiz, kenar çubuğundaki diğer ayarlarla birlikte reaktif bakıma karşı çalıştırılır.")
+    elif st.button("Seçili stratejiyi reaktif bakımla karşılaştır", type="primary"):
+        with st.spinner("Simüle ediliyor..."):
+            live = cached_strategy_vs_reactive(yaml_text, technicians, days, reps, int(seed), maint)
+        lt = paired_difference(live, "throughput", "chosen", "reactive", col="variant")
+        lc = paired_difference(live, "total_cost", "chosen", "reactive", higher_is_better=False, col="variant")
+        lf = paired_difference(live, "failures", "chosen", "reactive", higher_is_better=False, col="variant")
+        c1, c2, c3 = st.columns(3)
+        c1.metric(f"Üretim ({unit})", fmt_num(lt["treatment_mean"]), f"{fmt_pct(lt['diff_pct'])} vs reaktif")
+        c2.metric("Toplam maliyet", fmt_money(lc["treatment_mean"], cfg.currency),
+                  f"{fmt_pct(lc['diff_pct'])} vs reaktif", delta_color="inverse")
+        c3.metric("Arıza sayısı", fmt_num(lf["treatment_mean"]), f"{fmt_pct(lf['diff_pct'], 0)} vs reaktif",
+                  delta_color="inverse")
+        st.caption(f"{technicians} teknisyen, {days} gün, {reps} tekrar, {TREATMENT} kuralı.")
+
 # ---- line structure -----------------------------------------------------------------------------------
 with tab_line:
     st.plotly_chart(charts.station_capacity(cfg.stations, cfg.bottleneck_station.id), width="stretch")
@@ -179,7 +356,7 @@ with tab_line:
         hide_index=True, width="stretch",
     )
     pol = st.radio("Durum dağılımı için kural", POLICY_ORDER, index=1, horizontal=True, key="state_policy")
-    run = cached_single(yaml_text, technicians, days, pol, int(seed))
+    run = cached_single(yaml_text, technicians, days, pol, int(seed), maint)
     st.plotly_chart(charts.machine_states(run.machines, station_names), width="stretch")
 
 # ---- single run ---------------------------------------------------------------------------------------
@@ -189,14 +366,16 @@ with tab_run:
         run_seed = st.number_input("Seed", 0, 10_000, int(seed), step=1, key="run_seed")
         gantt_policy = st.radio("Gantt için kural", POLICY_ORDER, index=1, key="gantt_policy")
         window = st.slider("Gösterilecek saat aralığı", 0, days * 24, (0, min(72, days * 24)), step=6)
-    runs = {p: cached_single(yaml_text, technicians, days, p, int(run_seed)) for p in POLICY_ORDER}
+    runs = {p: cached_single(yaml_text, technicians, days, p, int(run_seed), maint) for p in POLICY_ORDER}
     with c2:
         st.plotly_chart(charts.cumulative_gap({p: r.output for p, r in runs.items()}, TREATMENT, BASELINE, unit),
                         width="stretch")
 
     rep = runs[gantt_policy].repairs
     shown = rep[(rep["end_h"] >= window[0]) & (rep["start_h"] <= window[1])]
-    fig = charts.repair_gantt(shown, station_names, technicians)
+    pm_all = runs[gantt_policy].pms
+    pm_shown = pm_all[(pm_all["end_h"] >= window[0]) & (pm_all["start_h"] <= window[1])] if len(pm_all) else pm_all
+    fig = charts.repair_gantt(shown, station_names, technicians, pm_shown)
     fig.update_xaxes(range=list(window))
     st.plotly_chart(fig, width="stretch")
 
@@ -219,7 +398,7 @@ with tab_whatif:
     max_tech = c1.slider("En fazla teknisyen", 2, 6, 4)
     sweep_reps = c2.slider("Tekrar sayısı (her nokta)", 5, 30, 10, step=5)
     if st.button("Analizi çalıştır", type="primary"):
-        st.session_state["sweep_args"] = (yaml_text, days, tuple(range(1, max_tech + 1)), sweep_reps, int(seed))
+        st.session_state["sweep_args"] = (yaml_text, days, tuple(range(1, max_tech + 1)), sweep_reps, int(seed), maint)
     if "sweep_args" in st.session_state:
         with st.spinner("Teknisyen senaryoları simüle ediliyor..."):
             sweep = cached_sweep(*st.session_state["sweep_args"])
@@ -261,9 +440,18 @@ Bir teknisyen boşa çıktığı anda bekleyen her arızalı makine için yenide
 - Kritiklik kuralının kazancı β = 1 … 3 aralığında korunuyor; sonuç kalibrasyona bağlı değil.
 - Ayrıntılar: `notebooks/01_failure_calibration.ipynb`
 
+### Bakım stratejileri
+- **Reaktif:** makine yalnızca arızalandığında tamir edilir.
+- **Periyodik:** makine, MTBF'nin belirli bir katı kadar çalıştıktan sonra durumuna bakılmadan bakıma alınır.
+- **Kestirimci:** bir sensör makinenin kalan ömür payını tahmin eder; tahmin eşiğin altına düşünce bakım istenir.
+  Tahmin, her ömür için ± hata kadar sapar: hata büyükse bakım ya erken yapılır ya da makine bakımdan önce bozulur.
+- Planlı bakım makineyi tamir gibi yeniler ve tamir süresinin ayarlanabilir bir oranı kadar sürer (varsayılan %40).
+  Bakım talebi gelince makine çalışmaya devam eder; teknisyen gelince durur. Teknisyenler planlı bakıma
+  yalnızca bekleyen arıza yokken gider.
+
 ### Sınırlamalar
 - MTBF seviyeleri, tamir süreleri ve maliyetler tekstile özgü mühendislik tahminleridir. Veriden yalnızca ömür
   dağılımının *şekli* aktarıldı.
-- Yalnızca arıza sonrası tamir modelleniyor. Önleyici ve kestirimci bakım sonraki aşamada eklenecek.
+- Planlı bakımın parça maliyeti ve sensör yatırım maliyeti henüz modellenmiyor.
 - Teknisyenler arasında yol süresi ve yetkinlik farkı yok.
 """)
