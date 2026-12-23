@@ -7,3 +7,6 @@ __pycache__/
 dist/
 build/
 .streamlit/secrets.toml
+
+# third-party data is downloaded, not redistributed
+data/raw/

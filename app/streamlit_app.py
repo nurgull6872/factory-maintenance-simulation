@@ -254,9 +254,16 @@ Bir teknisyen boşa çıktığı anda bekleyen her arızalı makine için yenide
 - **Beklenen tamir süresine bölmek** WSPT (ağırlıklı en kısa işlem süresi) kuralıdır: tamir saati başına
   kurtarılan kaybı maksimize eder.
 
-### Sınırlamalar (MVP)
-- Senaryo parametreleri mühendislik tahminleridir, ölçülmüş tesis verisi değildir. Sonraki aşamada açık bir
-  kestirimci bakım veri setiyle kalibre edilecek.
+### Veri ve kalibrasyon
+- Weibull şekil parametresi (**β = 2,17**, %95 GA 2,06–2,28), Microsoft Azure Predictive Maintenance verisindeki
+  2.897 bileşen ömründen **sansürlü maksimum olabilirlik** yöntemiyle tahmin edildi. Ömürlerin %80'i sansürlü
+  (parça bozulmadan değiştirilmiş). Sansürü yok saymak ortalama ömrü %38–60 eksik tahmin ettirirdi.
+- Kritiklik kuralının kazancı β = 1 … 3 aralığında korunuyor; sonuç kalibrasyona bağlı değil.
+- Ayrıntılar: `notebooks/01_failure_calibration.ipynb`
+
+### Sınırlamalar
+- MTBF seviyeleri, tamir süreleri ve maliyetler tekstile özgü mühendislik tahminleridir. Veriden yalnızca ömür
+  dağılımının *şekli* aktarıldı.
 - Yalnızca arıza sonrası tamir modelleniyor. Önleyici ve kestirimci bakım sonraki aşamada eklenecek.
 - Teknisyenler arasında yol süresi ve yetkinlik farkı yok.
 """)

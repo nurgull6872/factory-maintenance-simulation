@@ -1,9 +1,13 @@
 # Cotton weaving mill: spinning -> weaving -> dyeing/finishing.
 # One "unit" is a 100 kg lot of yarn/fabric moving through the line.
 #
-# NOTE: these parameters are reasonable engineering estimates for an MVP, not
-# measured plant data. Phase 2 calibrates failure/repair behaviour against a
-# public predictive-maintenance dataset.
+# Calibration
+#   weibull_shape: 2.17 for every station, estimated with a censored Weibull fit
+#     on the Microsoft Azure Predictive Maintenance data (2,897 component lives,
+#     95% bootstrap CI 2.06-2.28). See notebooks/01_failure_calibration.ipynb.
+#   mtbf_hours, mttr_hours, costs: engineering estimates for a weaving mill. The
+#     reference data has no repair durations and is not textile-specific, so only
+#     the *shape* of the life distribution is transferred.
 
 name: "Tekstil – Pamuklu Dokuma Hattı"
 description: >
@@ -27,7 +31,7 @@ stations:
     process_time_min: 10
     mtbf_hours: 22
     mttr_hours: 2.5
-    weibull_shape: 1.6
+    weibull_shape: 2.17
     downtime_cost_per_hour: 18000
     buffer_after: 12
 
@@ -37,7 +41,7 @@ stations:
     process_time_min: 28
     mtbf_hours: 35
     mttr_hours: 2.0
-    weibull_shape: 1.5
+    weibull_shape: 2.17
     downtime_cost_per_hour: 6000
     buffer_after: 12
 
@@ -47,7 +51,7 @@ stations:
     process_time_min: 18
     mtbf_hours: 45
     mttr_hours: 1.5
-    weibull_shape: 1.5
+    weibull_shape: 2.17
     downtime_cost_per_hour: 7000
     buffer_after: 10
 
@@ -57,7 +61,7 @@ stations:
     process_time_min: 19
     mtbf_hours: 40
     mttr_hours: 2.0
-    weibull_shape: 1.5
+    weibull_shape: 2.17
     downtime_cost_per_hour: 7000
     buffer_after: 10
 
@@ -67,7 +71,7 @@ stations:
     process_time_min: 55
     mtbf_hours: 55
     mttr_hours: 1.5
-    weibull_shape: 1.4
+    weibull_shape: 2.17
     downtime_cost_per_hour: 3500
     buffer_after: 15
 
@@ -77,7 +81,7 @@ stations:
     process_time_min: 17
     mtbf_hours: 45
     mttr_hours: 1.5
-    weibull_shape: 1.5
+    weibull_shape: 2.17
     downtime_cost_per_hour: 6000
     buffer_after: 15
 
@@ -87,7 +91,7 @@ stations:
     process_time_min: 75
     mtbf_hours: 25
     mttr_hours: 2.0
-    weibull_shape: 1.8
+    weibull_shape: 2.17
     downtime_cost_per_hour: 3000
     buffer_after: 10
 
@@ -97,5 +101,5 @@ stations:
     process_time_min: 19
     mtbf_hours: 30
     mttr_hours: 4.0
-    weibull_shape: 1.5
+    weibull_shape: 2.17
     downtime_cost_per_hour: 15000
